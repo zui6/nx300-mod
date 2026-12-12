@@ -5,6 +5,11 @@ lut-port/smartfilter-s2/stock/*
 !lut-port/smartfilter-s2/stock/README.md
 remote/tools/libs264-nx300-patched.so
 
+# 构建产物（用 remote/daemon/build-neon.ps1 与 zig 自行编译）
+remote/daemon/nx-daemon-*
+remote/tools/camera/mjpeg_proxy
+*.o
+
 # Python
 __pycache__/
 *.pyc

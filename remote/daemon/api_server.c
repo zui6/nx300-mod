@@ -14,6 +14,7 @@
 #include "osd.h"
 #include "shutter.h"
 #include "status.h"
+#include "ui_overlay.h"
 #include "util.h"
 
 #include <netinet/in.h>
@@ -175,7 +176,20 @@ static void handle_liveview_api(struct mg_connection *nc,
         if (q > 95) q = 95;
         if (scale < 1) scale = 1;
         if (scale > 4) scale = 4;
-        liveview_http_send_jpeg(nc, q, scale, query_int(hm, "rng", 0));
+        /* ui=1：把相机 UI 层合到画面上，和原机屏幕一致 */
+        liveview_http_send_jpeg(nc, q, scale, query_int(hm, "rng", 0),
+                                query_int(hm, "ui", 0),
+                                query_int(hm, "ui_ms", 150));
+    } else if (mg_vcmp(func, "uijpeg") == 0) {
+        int q = query_int(hm, "q", 70);
+        int scale = query_int(hm, "scale", 1);
+        if (q < 10) q = 10;
+        if (q > 95) q = 95;
+        if (scale < 1) scale = 1;
+        if (scale > 4) scale = 4;
+        if (query_int(hm, "refresh", 0)) ui_overlay_invalidate();
+        liveview_http_send_jpeg(nc, q, scale, query_int(hm, "rng", 0), 1,
+                                query_int(hm, "ui_ms", 150));
     } else if (mg_vcmp(func, "raw") == 0) {
         int scale = query_int(hm, "scale", 3);
         liveview_http_send_raw(nc, scale);
@@ -234,6 +248,8 @@ static void handle_input_api(struct mg_connection *nc,
         }
         print_log("command = %s", command);
         input_inject(command);
+        /* 按键之后相机 UI 会变，标记一下，下一帧取景会重新抓 UI 层 */
+        ui_overlay_invalidate();
 
         send_200(nc);
     } else if (mg_vcmp(func, "inject_keep_alive") == 0) {
@@ -256,6 +272,7 @@ static void handle_input_api(struct mg_connection *nc,
             input_inject("mousedown 1");
             input_inject("mouseup 1");
             print_log("touch %d %d", x, y);
+            ui_overlay_invalidate();
             send_200(nc);
         } else {
             mg_printf(nc, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
@@ -293,6 +310,7 @@ static void handle_input_api(struct mg_connection *nc,
             usleep(80000);
             input_inject("mouseup 1");
             print_log("focus preview(%d,%d) -> click(%d,%d)", px, py, cx, cy);
+            ui_overlay_invalidate();
             send_200(nc);
         } else {
             mg_printf(nc, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");

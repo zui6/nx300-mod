@@ -12,8 +12,14 @@
  *        http://相机:8081/?scale=2&q=70   400x240
  *   4) 内存上限：一帧 JPEG（<=128KB）+ 64KB 发送缓冲，约 200KB。
  *      相机空闲内存只有 5–9MB，这个量级是安全的。
+ *   5) 可选 UI 合成：ui=1 时改抓 /api/v1/liveview/uijpeg，daemon 会把相机 UI 层
+ *      （菜单、读数）合进同一张 JPEG，浏览器不需要再单独轮询 OSD。
+ *      ui_ms 控制 daemon 侧 UI 层重抓的最小间隔（抓屏很贵，默认 1000ms）；
+ *      客户端连上时强制刷新一次。
  *
- * 用法: mjpeg_proxy <端口> [默认scale] [默认q] [fps]
+ * 用法: mjpeg_proxy <端口> [默认scale] [默认q] [fps] [daemon端口] [ui] [ui_ms]
+ *   例: mjpeg_proxy 8083 1 70 0 8082 1 1000
+ * 环境变量兜底: NX_PROXY_DAEMON_PORT / NX_PROXY_UI / NX_PROXY_UI_MS
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,12 +39,23 @@
 static int g_scale = 3;
 static int g_quality = 70;
 static int g_fps = 25;
+static int g_daemon_port = 80;
+static int g_ui = 0;
+static int g_ui_ms = 1000;
+static int g_force_refresh = 1;
 
 static double now_sec(void)
 {
     struct timeval tv;
     gettimeofday(&tv, NULL);
     return tv.tv_sec + tv.tv_usec / 1000000.0;
+}
+
+static int env_int(const char *name, int fallback)
+{
+    const char *v = getenv(name);
+    if (v == NULL || *v == '\0') return fallback;
+    return atoi(v);
 }
 
 static int listen_on(int port)
@@ -85,7 +102,7 @@ static int connect_daemon(void)
     if (fd < 0) return -1;
     memset(&a, 0, sizeof(a));
     a.sin_family = AF_INET;
-    a.sin_port = htons(80);
+    a.sin_port = htons((unsigned short) g_daemon_port);
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
@@ -100,16 +117,26 @@ static int connect_daemon(void)
 static int fetch_jpeg(int scale, int quality, unsigned char *buf, int cap)
 {
     int fd = connect_daemon();
-    char req[192];
+    char req[256];
     char hdr[1024];
     int n, hlen = 0, clen = -1, got = 0, found = 0;
 
     if (fd < 0) return -1;
 
-    n = snprintf(req, sizeof(req),
-                 "GET /api/v1/liveview/jpeg?q=%d&scale=%d HTTP/1.1\r\n"
-                 "Host: 127.0.0.1\r\nConnection: close\r\n\r\n",
-                 quality, scale);
+    if (g_ui) {
+        n = snprintf(req, sizeof(req),
+                     "GET /api/v1/liveview/uijpeg?q=%d&scale=%d&ui_ms=%d%s HTTP/1.1\r\n"
+                     "Host: 127.0.0.1\r\nConnection: close\r\n\r\n",
+                     quality, scale, g_ui_ms,
+                     g_force_refresh ? "&refresh=1" : "");
+        g_force_refresh = 0;
+    } else {
+        n = snprintf(req, sizeof(req),
+                     "GET /api/v1/liveview/jpeg?q=%d&scale=%d HTTP/1.1\r\n"
+                     "Host: 127.0.0.1\r\nConnection: close\r\n\r\n",
+                     quality, scale);
+    }
+    if (n < 0 || n >= (int) sizeof(req)) { close(fd); return -2; }
     if (send(fd, req, n, 0) != n) { close(fd); return -2; }
 
     while (hlen < (int) sizeof(hdr) - 1) {
@@ -187,14 +214,24 @@ int main(int argc, char **argv)
     unsigned char *jpeg;
     double interval, next_t;
 
+    g_daemon_port = env_int("NX_PROXY_DAEMON_PORT", 80);
+    g_ui = env_int("NX_PROXY_UI", 0);
+    g_ui_ms = env_int("NX_PROXY_UI_MS", 1000);
+
     if (argc > 2) g_scale = atoi(argv[2]);
     if (argc > 3) g_quality = atoi(argv[3]);
     if (argc > 4) g_fps = atoi(argv[4]);
+    if (argc > 5) g_daemon_port = atoi(argv[5]);
+    if (argc > 6) g_ui = atoi(argv[6]);
+    if (argc > 7) g_ui_ms = atoi(argv[7]);
     if (g_scale < 1) g_scale = 1;
     if (g_scale > 4) g_scale = 4;
     if (g_quality < 10) g_quality = 10;
     if (g_quality > 95) g_quality = 95;
     if (g_fps < 0) g_fps = 0;      /* 0 = 不限速：能推多快推多快 */
+    if (g_daemon_port < 1 || g_daemon_port > 65535) g_daemon_port = 80;
+    g_ui = g_ui ? 1 : 0;
+    if (g_ui_ms < 150) g_ui_ms = 150;   /* daemon 侧下限也是 150ms */
 
     /* 客户端断开时 send() 会触发 SIGPIPE，默认直接杀死进程 */
     signal(SIGPIPE, SIG_IGN);
@@ -210,8 +247,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "mjpeg_proxy: listen %d failed\n", port);
         return 1;
     }
-    fprintf(stderr, "mjpeg_proxy: :%d default scale=%d q=%d fps=%d\n",
-            port, g_scale, g_quality, g_fps);
+    fprintf(stderr, "mjpeg_proxy: :%d default scale=%d q=%d fps=%d daemon=%d ui=%d ui_ms=%d\n",
+            port, g_scale, g_quality, g_fps, g_daemon_port, g_ui, g_ui_ms);
 
     interval = g_fps > 0 ? 1.0 / g_fps : 0.0;
     next_t = now_sec();
@@ -256,8 +293,9 @@ int main(int argc, char **argv)
                     if (send(nf, hdr, sizeof(hdr) - 1, 0) == (int) (sizeof(hdr) - 1)) {
                         client = nf;
                         next_t = 0;
-                        fprintf(stderr, "mjpeg_proxy: client connected (scale=%d q=%d)\n",
-                                g_scale, g_quality);
+                        g_force_refresh = 1;
+                        fprintf(stderr, "mjpeg_proxy: client connected (scale=%d q=%d ui=%d)\n",
+                                g_scale, g_quality, g_ui);
                     } else {
                         close(nf);
                     }
@@ -288,8 +326,9 @@ int main(int argc, char **argv)
             }
             client = fd;
             next_t = 0;
-            fprintf(stderr, "mjpeg_proxy: client connected (scale=%d q=%d)\n",
-                    g_scale, g_quality);
+            g_force_refresh = 1;
+            fprintf(stderr, "mjpeg_proxy: client connected (scale=%d q=%d ui=%d)\n",
+                    g_scale, g_quality, g_ui);
         }
 
         if (interval > 0) {

@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -205,11 +206,40 @@ void liveview_http_send(struct mg_connection *nc,
               frame_size, end_time - start_time);
 }
 
-void liveview_http_send_jpeg(struct mg_connection *nc, int quality, int scale, int expand_range)
+/*
+ * 需要叠 UI 时，先把画面复制一份再合。
+ * 绝不能直接改 s_nv12_mem —— 那是相机正在扫描输出的缓冲，改了会污染真实屏幕。
+ * 返回合成好的帧（内部常驻缓冲），失败返回 NULL 由调用方退回纯视频。
+ */
+static unsigned char *frame_with_ui(int w, int h, int ui_ms)
+{
+    static unsigned char *s_buf = NULL;
+    static size_t s_cap = 0;
+    const size_t need = (size_t) w * h * 3 / 2;
+
+    if (s_nv12_mem == NULL) return NULL;
+
+    if (need > s_cap) {
+        unsigned char *n = (unsigned char *) realloc(s_buf, need);
+        if (n == NULL) return NULL;
+        s_buf = n;
+        s_cap = need;
+    }
+
+    memcpy(s_buf, s_nv12_mem, need);
+    /* UI 缓存过期就重抓；抓屏很慢，所以只在真的需要时才做 */
+    ui_overlay_prepare(ui_ms);
+    ui_overlay_blend(s_buf, w, h);
+    return s_buf;
+}
+
+void liveview_http_send_jpeg(struct mg_connection *nc, int quality, int scale,
+                             int expand_range, int with_ui, int ui_ms)
 {
     int frame_width, frame_height, frame_size;
     unsigned char *buf = NULL;
     unsigned long len = 0;
+    const unsigned char *src;
     long long t0, t1;
 
     liveview_get(false, &frame_width, &frame_height, &frame_size);
@@ -222,8 +252,14 @@ void liveview_http_send_jpeg(struct mg_connection *nc, int quality, int scale, i
         return;
     }
 
+    src = s_nv12_mem;
+    if (with_ui) {
+        unsigned char *composed = frame_with_ui(frame_width, frame_height, ui_ms);
+        if (composed != NULL) src = composed;
+    }
+
     t0 = get_current_time();
-    if (jpeg_nv12_encode(s_nv12_mem, frame_width, frame_height,
+    if (jpeg_nv12_encode(src, frame_width, frame_height,
                          quality, scale, expand_range, &buf, &len) != 0 || buf == NULL) {
         mg_printf(nc, "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n");
         print_log("jpeg encode failed");
@@ -238,8 +274,8 @@ void liveview_http_send_jpeg(struct mg_connection *nc, int quality, int scale, i
     mg_send(nc, buf, (int) len);
     /* buf 是 jpeg_nv12_encode 的内部常驻缓冲，不要 free */
 
-    print_log("jpeg q=%d scale=%d src=%dx%d -> %lu bytes in %lld ms",
-              quality, scale, frame_width, frame_height, len, t1 - t0);
+    print_log("jpeg q=%d scale=%d ui=%d src=%dx%d -> %lu bytes in %lld ms",
+              quality, scale, with_ui, frame_width, frame_height, len, t1 - t0);
 }
 
 /* 原始 NV12 通道：只降采样，不编码。客户端自己做 YUV->RGB。 */
@@ -323,68 +359,23 @@ void liveview_http_send_raw(struct mg_connection *nc, int scale)
     print_log("raw scale=%d %dx%d -> %u bytes in %lld ms", scale, ow, oh, (unsigned) need, t1 - t0);
 }
 
+/* 兼容旧调用：等价于「带 UI 的 jpeg」。refresh 非 0 时强制重抓一次 UI。 */
 void liveview_http_send_ui_jpeg(struct mg_connection *nc, int quality, int scale,
                                 int expand_range, int refresh)
 {
-    static unsigned char *s_frame = NULL;
-    static size_t s_frame_cap = 0;
-    int frame_width, frame_height, frame_size, need;
-    unsigned char *buf = NULL;
-    unsigned long len = 0;
-    long long t0, t1;
-
-    if (refresh || !ui_overlay_valid()) {
-        t0 = get_current_time();
-        if (ui_overlay_refresh() == 0) {
-            print_log("ui refreshed in %lld ms", get_current_time() - t0);
-        }
-    }
-
-    liveview_get(false, &frame_width, &frame_height, &frame_size);
-    if (s_nv12_mem == NULL) {
-        mg_printf(nc, "HTTP/1.1 200 OK\r\nX-NX-Rebuilt: 1\r\n"
-                      "Content-Length: 0\r\nContent-Type: image/jpeg\r\n"
-                      "Access-Control-Allow-Origin: *\r\n\r\n");
-        return;
-    }
-
-    need = frame_width * frame_height * 3 / 2;
-    if ((size_t) need > s_frame_cap) {
-        free(s_frame);
-        s_frame = (unsigned char *) malloc((size_t) need);
-        if (s_frame == NULL) { s_frame_cap = 0; goto fail; }
-        s_frame_cap = (size_t) need;
-    }
-    memcpy(s_frame, s_nv12_mem, (size_t) need);
-
-    t0 = get_current_time();
-    ui_overlay_blend(s_frame, frame_width, frame_height);
-    if (jpeg_nv12_encode(s_frame, frame_width, frame_height, quality, scale,
-                         expand_range, &buf, &len) != 0 || buf == NULL) {
-        goto fail;
-    }
-    t1 = get_current_time();
-
-    mg_printf(nc, "HTTP/1.1 200 OK\r\nX-NX-Rebuilt: 1\r\n"
-                  "Content-Length: %d\r\nContent-Type: image/jpeg\r\n"
-                  "Access-Control-Allow-Origin: *\r\n\r\n", (int) len);
-    mg_send(nc, buf, (int) len);
-    /* 内部缓冲，不要 free */
-    print_log("ui_jpeg q=%d scale=%d -> %lu bytes in %lld ms",
-              quality, scale, len, t1 - t0);
-    return;
-
-fail:
-    mg_printf(nc, "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n");
+    if (refresh) ui_overlay_invalidate();
+    liveview_http_send_jpeg(nc, quality, scale, expand_range, 1,
+                            UI_OVERLAY_MIN_INTERVAL_MS);
 }
 
 /* ---- MJPEG 长连接推流：供 api_server 在 MG_EV_POLL 里逐帧调用 ---- */
-int liveview_encode_jpeg(int quality, int scale,
+int liveview_encode_jpeg(int quality, int scale, int with_ui, int ui_ms,
                          unsigned char **out, unsigned long *outlen)
 {
     int fw, fh, fsz;
     unsigned char *buf = NULL;
     unsigned long len = 0;
+    const unsigned char *src;
 
     if (out == NULL || outlen == NULL)
         return -1;
@@ -393,7 +384,13 @@ int liveview_encode_jpeg(int quality, int scale,
     if (s_nv12_mem == NULL)
         return -1;
 
-    if (jpeg_nv12_encode(s_nv12_mem, fw, fh, quality, scale, 0, &buf, &len) != 0 ||
+    src = s_nv12_mem;
+    if (with_ui) {
+        unsigned char *composed = frame_with_ui(fw, fh, ui_ms);
+        if (composed != NULL) src = composed;
+    }
+
+    if (jpeg_nv12_encode(src, fw, fh, quality, scale, 0, &buf, &len) != 0 ||
         buf == NULL)
         return -1;
 

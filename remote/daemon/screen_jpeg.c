@@ -72,7 +72,12 @@ static size_t grab_xwd(unsigned char **out)
     return len;
 }
 
-int screen_capture_rgb(int rot, unsigned char **out, int *out_w, int *out_h)
+/*
+ * channels = 3 只取 RGB（给 JPEG 用）；channels = 4 额外保留 alpha（给 UI 合成用）。
+ * XWD 的 32bpp 像素在内存里是 0xAARRGGBB，所以第 4 个字节就是 alpha。
+ */
+static int capture_impl(int rot, int channels,
+                        unsigned char **out, int *out_w, int *out_h)
 {
     unsigned char *xwd = NULL, *rgb = NULL, *rotated = NULL;
     size_t xwd_len;
@@ -106,38 +111,43 @@ int screen_capture_rgb(int rot, unsigned char **out, int *out_w, int *out_h)
     }
     pix = xwd + pix_off;
 
-    rgb = (unsigned char *) malloc((size_t) width * height * 3);
+    rgb = (unsigned char *) malloc((size_t) width * height * channels);
     if (rgb == NULL) { free(xwd); return -1; }
 
     for (y = 0; y < height; y++) {
         const unsigned char *srow = pix + (size_t) y * bpl;
-        unsigned char *drow = rgb + (size_t) y * width * 3;
+        unsigned char *drow = rgb + (size_t) y * width * channels;
         for (x = 0; x < width; x++) {
             if (bpp == 32) {
-                drow[x * 3 + 0] = srow[x * 4 + 2];
-                drow[x * 3 + 1] = srow[x * 4 + 1];
-                drow[x * 3 + 2] = srow[x * 4 + 0];
+                drow[x * channels + 0] = srow[x * 4 + 2];
+                drow[x * channels + 1] = srow[x * 4 + 1];
+                drow[x * channels + 2] = srow[x * 4 + 0];
+                if (channels == 4) drow[x * 4 + 3] = srow[x * 4 + 3];
             } else if (bpp == 24) {
-                drow[x * 3 + 0] = srow[x * 3 + 2];
-                drow[x * 3 + 1] = srow[x * 3 + 1];
-                drow[x * 3 + 2] = srow[x * 3 + 0];
+                drow[x * channels + 0] = srow[x * 3 + 2];
+                drow[x * channels + 1] = srow[x * 3 + 1];
+                drow[x * channels + 2] = srow[x * 3 + 0];
+                if (channels == 4) drow[x * 4 + 3] = 255;
             } else {
-                drow[x * 3 + 0] = drow[x * 3 + 1] = drow[x * 3 + 2] = 0;
+                drow[x * channels + 0] = 0;
+                drow[x * channels + 1] = 0;
+                drow[x * channels + 2] = 0;
+                if (channels == 4) drow[x * 4 + 3] = 0;
             }
         }
     }
 
     if (rot == 1 || rot == 2) {
         ow = height; oh = width;
-        rotated = (unsigned char *) malloc((size_t) ow * oh * 3);
+        rotated = (unsigned char *) malloc((size_t) ow * oh * channels);
         if (rotated == NULL) { free(rgb); free(xwd); return -1; }
         for (y = 0; y < oh; y++) {
             for (x = 0; x < ow; x++) {
                 unsigned int sx, sy;
                 if (rot == 1) { sx = y; sy = height - 1 - x; }
                 else          { sx = width - 1 - y; sy = x; }
-                memcpy(rotated + ((size_t) y * ow + x) * 3,
-                       rgb + ((size_t) sy * width + sx) * 3, 3);
+                memcpy(rotated + ((size_t) y * ow + x) * channels,
+                       rgb + ((size_t) sy * width + sx) * channels, (size_t) channels);
             }
         }
         free(rgb);
@@ -151,6 +161,16 @@ int screen_capture_rgb(int rot, unsigned char **out, int *out_w, int *out_h)
     *out_w = (int) ow;
     *out_h = (int) oh;
     return 0;
+}
+
+int screen_capture_rgb(int rot, unsigned char **out, int *out_w, int *out_h)
+{
+    return capture_impl(rot, 3, out, out_w, out_h);
+}
+
+int screen_capture_rgba(int rot, unsigned char **out, int *out_w, int *out_h)
+{
+    return capture_impl(rot, 4, out, out_w, out_h);
 }
 
 int screen_capture_jpeg(int quality, int rot, unsigned char **out, unsigned long *out_len)

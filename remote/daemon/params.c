@@ -108,6 +108,10 @@ int params_read(struct cam_params *p)
 
     if (p == NULL) return -1;
     memset(p, 0, sizeof(*p));
+    /* 对焦框拿不到（见 docs/nx300-params-reverse-engineering.md：由显示控制器硬件画），
+     * 固定报不可用，避免客户端把 0,0 当成真实坐标。 */
+    p->af_x = -1;
+    p->af_y = -1;
 
     pid = find_camera_pid();
     if (pid < 0) return -1;
