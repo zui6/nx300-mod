@@ -20,7 +20,7 @@ if listening 8082; then
     echo "daemon :8082 已在运行"
 else
     cd "$DIR" || exit 1
-    DISPLAY=:0 NX_HTTP_PORT=8082 setsid nohup ./nx-daemon-ui-c \
+    DISPLAY=:0 NX_HTTP_PORT=8082 setsid nohup ./nx-daemon-ui \
         > /tmp/nx-daemon-ui.log 2>&1 &
     echo "daemon :8082 已启动（日志 /tmp/nx-daemon-ui.log）"
     sleep 3
