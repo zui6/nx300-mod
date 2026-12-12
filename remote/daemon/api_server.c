@@ -165,9 +165,10 @@ static int query_int(struct http_message *hm, const char *name, int defval)
 /*
  * UI 层单独出图（网页叠加用）。UI 是静态的，不该每帧重发一遍——
  * 带 UI 的帧 49 KB、纯视频 31 KB，帧率就是被这点字节数除下来的。
- *   ui_ver   只回版本号（文本），网页轮询它，变了才重取下面两张
- *   ui_rgb   预乘的 UI（叠在黑底上），JPEG
- *   ui_mask  255 - alpha 的灰度图，JPEG
+ *   ui_ver   只回版本号（文本），网页轮询它，变了才重取
+ *   ui_pair  预乘 UI 的 JPEG + 无损 PackBits alpha，一次抓屏、一次响应
+ *   ui_rgb   预乘的 UI（叠在黑底上），JPEG（单图调试用）
+ *   ui_mask  255 - alpha 的灰度图，JPEG（旧路径/调试用）
  * 配合 CSS：mask 用 mix-blend-mode:multiply 把视频压暗，rgb 用 plus-lighter 叠上去，
  * 结果和服务端合成逐像素一致。
  */
@@ -214,6 +215,127 @@ static void send_ui_overlay(struct mg_connection *nc, struct http_message *hm, i
     mg_send(nc, buf, (int) len);
 }
 
+/* PackBits: 0..127 = literal run (value+1), 128..255 = repeated run ((value&127)+1).
+ * Alpha is mostly long runs of 0/255, so this is both lossless and much cheaper
+ * than asking libjpeg to encode a second full-screen image. */
+static unsigned long ui_alpha_rle_size(const unsigned char *a, size_t n)
+{
+    size_t i = 0;
+    unsigned long out = 0;
+    while (i < n) {
+        size_t run = 1;
+        while (i + run < n && run < 128 && a[i + run] == a[i]) run++;
+        if (run >= 3) {
+            out += 2;
+            i += run;
+        } else {
+            size_t start = i;
+            i += run;
+            while (i < n && i - start < 128) {
+                run = 1;
+                while (i + run < n && run < 128 && a[i + run] == a[i]) run++;
+                if (run >= 3) break;
+                i += run;
+            }
+            out += 1 + (unsigned long) (i - start);
+        }
+    }
+    return out;
+}
+
+static unsigned long ui_alpha_rle_encode(const unsigned char *a, size_t n,
+                                         unsigned char *dst)
+{
+    size_t i = 0;
+    unsigned char *p = dst;
+    while (i < n) {
+        size_t run = 1;
+        while (i + run < n && run < 128 && a[i + run] == a[i]) run++;
+        if (run >= 3) {
+            *p++ = (unsigned char) (128 + run - 1);
+            *p++ = a[i];
+            i += run;
+        } else {
+            size_t start = i;
+            i += run;
+            while (i < n && i - start < 128) {
+                run = 1;
+                while (i + run < n && run < 128 && a[i + run] == a[i]) run++;
+                if (run >= 3) break;
+                i += run;
+            }
+            *p++ = (unsigned char) (i - start - 1);
+            memcpy(p, a + start, i - start);
+            p += i - start;
+        }
+    }
+    return (unsigned long) (p - dst);
+}
+
+static void put_u16le(unsigned char *p, unsigned v)
+{
+    p[0] = (unsigned char) v;
+    p[1] = (unsigned char) (v >> 8);
+}
+
+static void put_u32le(unsigned char *p, unsigned long v)
+{
+    p[0] = (unsigned char) v;
+    p[1] = (unsigned char) (v >> 8);
+    p[2] = (unsigned char) (v >> 16);
+    p[3] = (unsigned char) (v >> 24);
+}
+
+/* One request, one capture, one network round trip. Header:
+ * "NXP1" | jpeg_len:u32le | alpha_rle_len:u32le | width:u16le | height:u16le
+ * followed by the RGB JPEG and the lossless PackBits alpha plane. */
+static void send_ui_pair(struct mg_connection *nc, struct http_message *hm)
+{
+    unsigned char *nv12 = NULL, *alpha = NULL, *rle = NULL;
+    unsigned char header[16];
+    unsigned char *jpeg = NULL;
+    unsigned long jpeg_len = 0, rle_len;
+    int w = 0, h = 0, q, rc;
+
+    if (query_int(hm, "refresh", 0)) ui_overlay_invalidate();
+    ui_overlay_prepare(query_int(hm, "ui_ms", 2000));
+    if (ui_overlay_get_nv12(&nv12, &alpha, &w, &h) != 0) {
+        mg_printf(nc, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n");
+        return;
+    }
+    q = query_int(hm, "q", 80);
+    if (q < 10) q = 10;
+    if (q > 95) q = 95;
+    rc = jpeg_nv12_encode(nv12, w, h, q, 1, 0, &jpeg, &jpeg_len);
+    if (rc != 0 || jpeg == NULL) {
+        mg_printf(nc, "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n");
+        return;
+    }
+
+    rle_len = ui_alpha_rle_size(alpha, (size_t) w * h);
+    rle = (unsigned char *) malloc(rle_len);
+    if (rle == NULL) {
+        mg_printf(nc, "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n");
+        return;
+    }
+    rle_len = ui_alpha_rle_encode(alpha, (size_t) w * h, rle);
+
+    memcpy(header, "NXP1", 4);
+    put_u32le(header + 4, jpeg_len);
+    put_u32le(header + 8, rle_len);
+    put_u16le(header + 12, (unsigned) w);
+    put_u16le(header + 14, (unsigned) h);
+
+    mg_printf(nc, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+                  "Cache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\n"
+                  "Content-Length: %lu\r\n\r\n",
+              (unsigned long) (sizeof(header) + jpeg_len + rle_len));
+    mg_send(nc, header, sizeof(header));
+    mg_send(nc, jpeg, (int) jpeg_len);
+    mg_send(nc, rle, (int) rle_len);
+    free(rle);
+}
+
 static void handle_liveview_api(struct mg_connection *nc,
                                 struct http_message *hm,
                                 struct mg_str *func)
@@ -252,6 +374,8 @@ static void handle_liveview_api(struct mg_connection *nc,
         send_ui_overlay(nc, hm, 0);
     } else if (mg_vcmp(func, "ui_mask") == 0) {
         send_ui_overlay(nc, hm, 1);
+    } else if (mg_vcmp(func, "ui_pair") == 0) {
+        send_ui_pair(nc, hm);
     } else {
         /* 未知接口必须回包，否则客户端会一直等（mongoose 单线程，会拖死其它请求） */
         mg_printf(nc, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");

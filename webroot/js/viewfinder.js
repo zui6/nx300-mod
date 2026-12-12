@@ -272,11 +272,12 @@ ViewFinder.prototype.addLiveViewCanvas = function (canvas) {
    UI versus 17 fps without, and the whole difference is response bytes.
 
    So the picture stays a plain video stream and the UI rides on top as two
-   separate images that are only refetched when the UI changes:
+   layers that are only refetched when the UI changes:
        mask (255-alpha)  mix-blend-mode:multiply      darkens video by (1-alpha)
        rgb  (premultiplied UI on black)  plus-lighter  adds the UI back
-   out = ui + video*(255-a)/255, the same per-pixel result as compositing on the
-   camera, but video frames no longer carry the UI.
+   Both layers arrive in one /ui_pair response: RGB is JPEG, alpha is lossless
+   PackBits. out = ui + video*(255-a)/255, the same per-pixel result as
+   compositing on the camera, but video frames no longer carry the UI.
 
    The style block pins the layering: the video image stays in flow so it defines
    the container height, the two UI images sit above it, and the OSD canvas stays
@@ -327,8 +328,11 @@ ViewFinder.prototype.addMjpegView = function () {
     this.canvasContainer.append(this.mjpegImg);
 
     /* Both start hidden: showing rgb before its mask lands would flash the UI
-       over un-darkened video for a frame. */
-    this.uiMask = $('<img alt="" />').addClass('nx300-ui nx300-ui-mask');
+       over un-darkened video for a frame. The mask is a canvas because the daemon
+       sends lossless RLE alpha, not a second (slow) JPEG. */
+    this.uiMask = $('<canvas width="800" height="480"></canvas>')
+        .addClass('nx300-ui nx300-ui-mask');
+    this.uiMaskCtx = this.uiMask[0].getContext('2d');
     this.uiRgb = $('<img alt="" />').addClass('nx300-ui nx300-ui-rgb');
     this.canvasContainer.append(this.uiMask, this.uiRgb);
 
@@ -341,10 +345,14 @@ ViewFinder.prototype.addMjpegView = function () {
              is not up, nothing changes and the OSD polling keeps carrying the UI
    - version polled every 500 ms; a bump means "UI changed, refetch now"
    - input   keys and touches go to the :80 daemon, which :8082 cannot see, so
-             the page watches those requests itself and refetches 300 ms later
-             (long enough for the camera to finish redrawing)
+             the page watches those requests itself and refetches 40 ms after the
+             last one completes (after injection, with only a short redraw settle)
    - fallback every 2 s, for UI the camera changes on its own (histogram,
-             exposure readouts) */
+             exposure readouts)
+
+   /ui_pair returns the RGB JPEG and a lossless PackBits alpha plane in one
+   response. This guarantees both layers come from the same capture and avoids
+   a second JPEG encode plus a second network round trip. */
 ViewFinder.prototype.startUiOverlay = function (base) {
     var self = this;
     var host = document.location.hostname;
@@ -354,11 +362,13 @@ ViewFinder.prototype.startUiOverlay = function (base) {
     var periodicTimer = null;
     var inputTimer = null;
     var busy = false;
+    var pending = false;
+    var pendingForce = false;
 
-    function getBlob(url, cb) {
+    function getBuffer(url, cb) {
         var xhr = new XMLHttpRequest();
         xhr.open('GET', url, true);
-        xhr.responseType = 'blob';
+        xhr.responseType = 'arraybuffer';
         xhr.onload = function () {
             cb(xhr.status === 200 ? xhr.response : null);
         };
@@ -366,8 +376,38 @@ ViewFinder.prototype.startUiOverlay = function (base) {
         xhr.send();
     }
 
+    function decodeAlpha(bytes, w, h) {
+        var expected = w * h;
+        var out = new Uint8ClampedArray(expected * 4);
+        var src = 0, dst = 0;
+        while (dst < expected) {
+            var control = bytes[src++];
+            var count, i, v;
+            if (control < 128) {
+                count = control + 1;
+                for (i = 0; i < count; i++) {
+                    v = 255 - bytes[src++];
+                    var p = (dst++) * 4;
+                    out[p] = out[p + 1] = out[p + 2] = v;
+                    out[p + 3] = 255;
+                }
+            } else {
+                count = (control & 127) + 1;
+                v = 255 - bytes[src++];
+                for (i = 0; i < count; i++) {
+                    var p = (dst++) * 4;
+                    out[p] = out[p + 1] = out[p + 2] = v;
+                    out[p + 3] = 255;
+                }
+            }
+        }
+        return out;
+    }
+
     function loadPair(force, done) {
         if (busy) {
+            pending = true;
+            pendingForce = pendingForce || force;
             if (done) done();
             return;
         }
@@ -375,30 +415,41 @@ ViewFinder.prototype.startUiOverlay = function (base) {
         function finish() {
             busy = false;
             if (done) done();
+            if (pending) {
+                pending = false;
+                var again = pendingForce;
+                pendingForce = false;
+                loadPair(again);
+            }
         }
-        /* rgb first: it is the one that may trigger a screen grab. mask follows
-           with a huge ui_ms so it reuses that same grab — the two must come from
-           one capture or the darkening and the UI would not line up. */
         var stamp = Date.now();
-        getBlob(base + 'ui_rgb?q=80&ui_ms=' + (force ? 0 : 2000) + '&t=' + stamp, function (rgb) {
-            if (!rgb) {
+        var refresh = force ? '&refresh=1' : '';
+        getBuffer(base + 'ui_pair?q=80&ui_ms=' + (force ? 0 : 2000) + refresh + '&t=' + stamp, function (buf) {
+            if (!buf) {
                 finish();
                 return;
             }
-            getBlob(base + 'ui_mask?q=80&ui_ms=600000&t=' + stamp, function (mask) {
-                if (mask) {
-                    /* Swapping both sources in one tick keeps them in the same frame. */
-                    var a = URL.createObjectURL(rgb);
-                    var b = URL.createObjectURL(mask);
-                    self.uiRgb.attr('src', a).show();
-                    self.uiMask.attr('src', b).show();
-                    setTimeout(function () {
-                        URL.revokeObjectURL(a);
-                        URL.revokeObjectURL(b);
-                    }, 1000);
-                }
-                finish();
-            });
+            try {
+                var bytes = new Uint8Array(buf);
+                var view = new DataView(buf);
+                if (bytes[0] !== 78 || bytes[1] !== 88 || bytes[2] !== 80 || bytes[3] !== 49) throw 0;
+                var jpegLen = view.getUint32(4, true);
+                var alphaLen = view.getUint32(8, true);
+                var w = view.getUint16(12, true);
+                var h = view.getUint16(14, true);
+                if (16 + jpegLen + alphaLen !== bytes.length) throw 0;
+                var image = new Blob([bytes.subarray(16, 16 + jpegLen)], {type: 'image/jpeg'});
+                var mask = new ImageData(new Uint8ClampedArray(decodeAlpha(
+                    bytes.subarray(16 + jpegLen), w, h)), w, h);
+                self.uiMaskCtx.putImageData(mask, 0, 0);
+                var url = URL.createObjectURL(image);
+                self.uiRgb.attr('src', url).show();
+                self.uiMask.show();
+                setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+            } catch (e) {
+                /* A partial/old response must not replace the last good overlay. */
+            }
+            finish();
         });
     }
 
@@ -423,7 +474,7 @@ ViewFinder.prototype.startUiOverlay = function (base) {
         }, 500);
     }
 
-    $(document).on('ajaxSend' + ns, function (e, xhr, settings) {
+    $(document).on('ajaxComplete' + ns, function (e, xhr, settings) {
         var url = settings && settings.url;
         /* the trailing '?' leaves inject_keep_alive out: it is a 25 s heartbeat */
         if (!url || url.indexOf(host + '/api/v1/input/inject?') < 0) return;
@@ -431,7 +482,7 @@ ViewFinder.prototype.startUiOverlay = function (base) {
         inputTimer = setTimeout(function () {
             inputTimer = null;
             loadPair(true);
-        }, 300);
+        }, 40);
     });
 
     this.stopUiOverlay = function () {
@@ -439,7 +490,7 @@ ViewFinder.prototype.startUiOverlay = function (base) {
         if (periodicTimer) clearInterval(periodicTimer);
         if (inputTimer) clearTimeout(inputTimer);
         pollTimer = periodicTimer = inputTimer = null;
-        $(document).off('ajaxSend' + ns);
+        $(document).off('ajaxComplete' + ns);
     };
 
     $.ajax({
