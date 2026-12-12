@@ -315,13 +315,14 @@ ViewFinder.prototype.addMjpegView = function () {
     }
 
     /* Never hide the element: hiding it makes the viewfinder flash between the
-       bare background and the picture. Just reconnect if the stream drops. */
+       bare background and the picture. A changed URL is required here: assigning
+       the identical src can be treated as a no-op, leaving a kicked stream black. */
     this.mjpegImg = $('<img alt="" />')
         .addClass('nx300-mjpeg')
         .on('error', function () {
             var el = this;
             setTimeout(function () {
-                el.src = urlPlain;
+                el.src = urlPlain + '&reconnect=' + Date.now();
             }, 800);
         })
         .attr('src', urlPlain);

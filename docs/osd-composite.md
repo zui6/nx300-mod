@@ -214,6 +214,9 @@ libjpeg 写文件头（SOI）时是**先往 `next_output_byte` 写字节、写�
   （现行方案里表现为：按键后约 0.4 s 菜单出现，相机自己变的读数最慢 2 s 跟上）
 - RGB 层仍是有损 JPEG（q=80）；alpha 层已改为无损 PackBits，不再有灰度 JPEG 的振铃。
   现行合并响应实测约 54 KB（复杂菜单画面）
+- `:8081` 的 MJPEG 代理只服务一个观看端：已有连接时不再 `accept` 后来者，后来者留在监听队列，
+  当前连接断开后再接。旧实现会踢掉旧连接，两个页面同时打开时会互相把画面挤黑；
+  网页断流重连也会给 URL 加 `reconnect` 参数，避免相同 `src` 被浏览器当成空操作
 - UI 判定依赖 X11 层的 alpha；alpha 不可用时退化为亮度阈值，偏暗的 UI 元素会丢
 - `plus-lighter` 需要较新的浏览器（Chrome 113+ / Safari 16+ / Firefox 123+），更老的引擎退回 `screen`，中间调偏亮
 - 合成是 CPU 软编（libjpeg-turbo NEON），单帧 800×480 约 47–61 ms；不做硬件 JPEG（`/dev/d4_jpeg` 与拍照争用、BMA 分配未知）

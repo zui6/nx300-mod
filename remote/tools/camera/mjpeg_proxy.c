@@ -262,48 +262,9 @@ int main(int argc, char **argv)
             "Access-Control-Allow-Origin: *\r\n"
             "Content-Type: multipart/x-mixed-replace; boundary=frame\r\n\r\n";
 
-        /* 非阻塞看有没有新连接：有就踢掉旧的，永远服务最新的那个。
-           浏览器刷新/切档时旧连接会残留，不踢掉的话新连接一直排队。 */
-        {
-            fd_set rf;
-            struct timeval zero = { 0, 0 };
-            int nf;
-            FD_ZERO(&rf);
-            FD_SET(ls, &rf);
-            if (select(ls + 1, &rf, NULL, NULL, &zero) > 0) {
-                nf = accept(ls, NULL, NULL);
-                if (nf >= 0) {
-                    int on = 1, sz = 64 * 1024;
-                    if (client >= 0) {
-                        close(client);
-                        client = -1;
-                        fprintf(stderr, "mjpeg_proxy: client replaced\n");
-                    }
-                    setsockopt(nf, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
-                    setsockopt(nf, SOL_SOCKET, SO_SNDBUF, &sz, sizeof(sz));
-                    {
-                        int s = g_scale, q = g_quality;
-                        if (!parse_request(nf, &s, &q)) {
-                            close(nf);      /* 空闲预连接：丢掉，别踢掉正在用的流 */
-                            goto after_accept;
-                        }
-                        g_scale = s;
-                        g_quality = q;
-                    }
-                    if (send(nf, hdr, sizeof(hdr) - 1, 0) == (int) (sizeof(hdr) - 1)) {
-                        client = nf;
-                        next_t = 0;
-                        g_force_refresh = 1;
-                        fprintf(stderr, "mjpeg_proxy: client connected (scale=%d q=%d ui=%d)\n",
-                                g_scale, g_quality, g_ui);
-                    } else {
-                        close(nf);
-                    }
-                }
-            }
-        }
-
-    after_accept:
+        /* 只服务一个观看端：已有客户端时不再 accept，后来者留在监听队列里，
+           等当前连接断开后再接。这样第二个页面/诊断工具不会把正在看的画面踢黑；
+           浏览器刷新时旧连接会先断开，新连接随后正常接上。 */
         if (client < 0) {
             /* 没有客户端就阻塞等（不烧 CPU） */
             int fd = accept(ls, NULL, NULL);
