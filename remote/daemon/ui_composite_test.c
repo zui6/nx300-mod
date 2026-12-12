@@ -1,23 +1,23 @@
 /*
  * ui_composite_test.c —— 独立验证「抓 UI -> 转 YUV -> 合成 -> 编码」整条链路。
  *
- * 和 daemon 里的路径完全一样（ui_overlay + jpeg_nv12），区别只有两点：
+ * 和 daemon 里的路径完全一样（ui_overlay_prepare + jpeg_nv12_encode_ui），
+ * 区别只有两点：
  *   1) 画面用一张黑帧代替传感器的 NV12，不碰 /dev/mem；
- *   2) 每一步都打印内存，日志重定向到卡上，相机要是重启了还能看到死在哪一步。
+ *   2) 每一步都打印内存和时间，stderr 直接走 telnet，相机要是崩了也能看到走到哪一步。
  * 产物是一张 JPEG：黑底上叠着相机 UI，用来看通道顺序和 alpha 回退对不对。
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/time.h>
-#include <unistd.h>
 
 #include "jpeg_nv12.h"
 #include "ui_overlay.h"
 
 #define FRAME_W 800
 #define FRAME_H 480
-/* 写到 RAM（tmpfs）。这台相机往 SD 卡写东西会重启，验证阶段一律不碰卡。 */
+/* 写到 RAM（tmpfs），验证阶段一律不碰 SD 卡。 */
 #define OUT_PATH "/tmp/ui_test.jpg"
 
 static long long now_ms(void)
@@ -50,16 +50,22 @@ int main(void)
     const size_t frame = (size_t) FRAME_W * FRAME_H * 3 / 2;
     long long t0, t1;
     FILE *f;
+    int pass;
 
     fprintf(stderr, "[t] start\n");
     meminfo("start");
 
-    t0 = now_ms();
-    if (ui_overlay_prepare(0) != 0) {
-        fprintf(stderr, "[t] ui_overlay_prepare failed\n");
-        return 1;
+    /* 连抓三次：第一次要建 X11 连接、malloc 缓存并首次写入（缺页），
+     * 后两次才是 daemon 里稳态的耗时。 */
+    for (pass = 0; pass < 3; pass++) {
+        ui_overlay_invalidate();
+        t0 = now_ms();
+        if (ui_overlay_prepare(0) != 0) {
+            fprintf(stderr, "[t] ui_overlay_prepare failed\n");
+            return 1;
+        }
+        fprintf(stderr, "[t] pass %d: capture+convert ok in %lld ms\n", pass, now_ms() - t0);
     }
-    fprintf(stderr, "[t] capture+convert ok in %lld ms\n", now_ms() - t0);
     meminfo("after-capture");
 
     nv12 = (unsigned char *) malloc(frame);
@@ -71,23 +77,14 @@ int main(void)
     memset(nv12 + (size_t) FRAME_W * FRAME_H, 128, frame - (size_t) FRAME_W * FRAME_H);
     meminfo("after-frame");
 
+    /* 走 daemon 的真实路径：铺平面 -> 把 UI 合进平面 -> 编码，一气呵成。 */
     t0 = now_ms();
-    ui_overlay_blend(nv12, FRAME_W, FRAME_H);
-    fprintf(stderr, "[t] blend ok in %lld ms\n", now_ms() - t0);
-    meminfo("after-blend");
-
-    /* 合成完就把 UI 缓存放掉，编码时少占 0.96MB。
-     * daemon 里缓存要留着复用，但这里先验证链路本身。 */
-    ui_overlay_release();
-    meminfo("after-release");
-
-    t0 = now_ms();
-    if (jpeg_nv12_encode(nv12, FRAME_W, FRAME_H, 70, 1, 0, &jpg, &len) != 0 || jpg == NULL) {
-        fprintf(stderr, "[t] jpeg encode failed\n");
+    if (jpeg_nv12_encode_ui(nv12, FRAME_W, FRAME_H, 70, 0, &jpg, &len) != 0 || jpg == NULL) {
+        fprintf(stderr, "[t] jpeg_nv12_encode_ui failed\n");
         return 3;
     }
-    fprintf(stderr, "[t] jpeg %lu bytes in %lld ms\n", len, now_ms() - t0);
-    meminfo("after-jpeg");
+    fprintf(stderr, "[t] fill+blend+encode ok: %lu bytes in %lld ms\n", len, now_ms() - t0);
+    meminfo("after-encode");
 
     f = fopen(OUT_PATH, "wb");
     if (f == NULL) {

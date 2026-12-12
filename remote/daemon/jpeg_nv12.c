@@ -9,6 +9,7 @@
 
 #include "jpeglib.h"
 #include "jpeg_nv12.h"
+#include "ui_overlay.h"
 
 /* 复用的平面缓冲，避免每帧 malloc */
 /* scale x scale 平均降采样：比直接抽点更平滑，噪点被平均掉后 JPEG 更小 */
@@ -131,53 +132,50 @@ static void nx_dst_term(j_compress_ptr c)
     s_dst.len = s_out_cap - s_dst.pub.free_in_buffer;
 }
 
-int jpeg_nv12_encode(const unsigned char *nv12, int width, int height,
-                     int quality, int scale, int expand_range,
-                     unsigned char **out, unsigned long *out_len)
+/* 把 NV12 源铺到内部平面：Y 按 scale 抽样（可选扩量程），UV 拆成 Cb / Cr */
+static int fill_planes(const unsigned char *nv12, int width, int height,
+                       int scale, int expand_range, int *ow, int *oh)
 {
-    struct jpeg_compress_struct *cinfo = &s_cinfo;
-    struct nx_jpeg_err *jerr = &s_jerr;
-    JSAMPROW yrows[16], cbrows[8], crrows[8];
-    JSAMPARRAY planes[3];
-    int ow, oh, cw, ch, x, y, row;
+    int cw, ch, x, y;
     size_t need;
     const unsigned char *uv;
-    if (nv12 == NULL || out == NULL || out_len == NULL) return -1;
+
     if (!s_lut_ready) init_lut();
     if (scale < 1) scale = 1;
 
-    ow = (width / scale) & ~1;
-    oh = (height / scale) & ~15;
-    if (ow < 16 || oh < 16) return -1;
+    *ow = (width / scale) & ~1;
+    *oh = (height / scale) & ~15;
+    if (*ow < 16 || *oh < 16) return -1;
 
-    cw = ow / 2;
-    ch = oh / 2;
+    cw = *ow / 2;
+    ch = *oh / 2;
 
-    need = (size_t) ow * oh + 2u * (size_t) cw * ch;
-    fprintf(stderr, "[jpeg] src %dx%d -> %dx%d, need %u bytes\n", width, height, ow, oh, (unsigned) need);
+    need = (size_t) *ow * *oh + 2u * (size_t) cw * ch;
+    fprintf(stderr, "[jpeg] src %dx%d -> %dx%d, need %u bytes\n",
+            width, height, *ow, *oh, (unsigned) need);
     if (need > s_cap) {
         free(s_yp);
         s_yp = (unsigned char *) malloc(need);
         if (s_yp == NULL) { s_cap = 0; return -1; }
-        s_cbp = s_yp + (size_t) ow * oh;
+        s_cbp = s_yp + (size_t) *ow * *oh;
         s_crp = s_cbp + (size_t) cw * ch;
         s_cap = need;
     }
 
     /* Y 平面：按 scale 抽样 */
-    for (y = 0; y < oh; y++) {
+    for (y = 0; y < *oh; y++) {
         const unsigned char *src = nv12 + (size_t) (y * scale) * width;
-        unsigned char *dst = s_yp + (size_t) y * ow;
+        unsigned char *dst = s_yp + (size_t) y * *ow;
         if (expand_range) {
             if (scale == 1) {
-                for (x = 0; x < ow; x++) dst[x] = s_lut_y[src[x]];
+                for (x = 0; x < *ow; x++) dst[x] = s_lut_y[src[x]];
             } else {
-                for (x = 0; x < ow; x++) dst[x] = s_lut_y[src[x * scale]];
+                for (x = 0; x < *ow; x++) dst[x] = s_lut_y[src[x * scale]];
             }
         } else if (scale == 1) {
-            memcpy(dst, src, (size_t) ow);
+            memcpy(dst, src, (size_t) *ow);
         } else {
-            downscale_avg_y(src, width, dst, ow, scale);
+            downscale_avg_y(src, width, dst, *ow, scale);
         }
     }
 
@@ -208,6 +206,18 @@ int jpeg_nv12_encode(const unsigned char *nv12, int width, int height,
             downscale_avg_uv(src, width, dcb, dcr, cw, scale);
         }
     }
+    return 0;
+}
+
+/* 把铺好的平面编码成 JPEG。输出在内部缓冲里，调用者不要 free。 */
+static int encode_planes(int ow, int oh, int quality,
+                         unsigned char **out, unsigned long *out_len)
+{
+    struct jpeg_compress_struct *cinfo = &s_cinfo;
+    JSAMPROW yrows[16], cbrows[8], crrows[8];
+    JSAMPARRAY planes[3];
+    const int cw = ow / 2;
+    int row;
 
     *out = NULL;
     *out_len = 0;
@@ -276,11 +286,37 @@ int jpeg_nv12_encode(const unsigned char *nv12, int width, int height,
 
     jpeg_finish_compress(cinfo);
 
-    /* 输出在内部缓冲里，调用者不要 free */
     *out = s_out;
     *out_len = s_dst.len;
 
     jpeg_destroy_compress(cinfo);
 
     return (s_dst.len > 0) ? 0 : -1;
+}
+
+int jpeg_nv12_encode(const unsigned char *nv12, int width, int height,
+                     int quality, int scale, int expand_range,
+                     unsigned char **out, unsigned long *out_len)
+{
+    int ow, oh;
+
+    if (nv12 == NULL || out == NULL || out_len == NULL) return -1;
+    if (fill_planes(nv12, width, height, scale, expand_range, &ow, &oh) != 0) return -1;
+    return encode_planes(ow, oh, quality, out, out_len);
+}
+
+/*
+ * 带 UI 合成：平面铺好之后直接把 UI 层合进平面再编码，省掉一次整帧拷贝
+ * （576 KB，每帧约 8 ms）。所以只支持 scale==1 —— 平面要和 UI 缓存同尺寸。
+ */
+int jpeg_nv12_encode_ui(const unsigned char *nv12, int width, int height,
+                        int quality, int expand_range,
+                        unsigned char **out, unsigned long *out_len)
+{
+    int ow, oh;
+
+    if (nv12 == NULL || out == NULL || out_len == NULL) return -1;
+    if (fill_planes(nv12, width, height, 1, expand_range, &ow, &oh) != 0) return -1;
+    ui_overlay_blend_planar(s_yp, s_cbp, s_crp, ow, oh);
+    return encode_planes(ow, oh, quality, out, out_len);
 }

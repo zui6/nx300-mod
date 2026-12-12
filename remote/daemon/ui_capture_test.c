@@ -1,8 +1,10 @@
 /*
  * ui_capture_test.c -- 单次 X11 抓屏 + 内存观测，用来隔离「抓屏实现」与「内存峰值」。
  *
- * 只做：x11_open -> x11_get_image_rows（按行流式，不留整屏缓冲）-> 打印尺寸/耗时/
- * 首个像素/校验和 -> x11_close，每一步前后打印 /proc/meminfo 的 MemFree / MemAvailable。
+ * 只做：x11_open -> x11_get_image_rows（按行流式，行缓冲由这里提供）-> 打印尺寸/耗时/
+ * 首像素/校验和 -> x11_close，每一步前后打印 /proc/meminfo 的 MemFree。
+ *
+ * 缓冲只有 3 行（首行 + 奇偶行各一），不攒整屏。
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,18 +13,18 @@
 
 #include "x11_capture.h"
 
-static int s_rows = 0;
-static int s_bpl = 0;
-static unsigned char s_px0[4];
-static unsigned long long s_sum = 0;
+#define ROW_MAX 1920
 
-static int on_row(void *user, const unsigned char *row, int y)
+static unsigned char s_first[ROW_MAX];     /* 第 0 行 */
+static unsigned char s_rowbuf[2][ROW_MAX]; /* 其余行，奇偶各一 */
+static int s_rows = 0;
+
+static unsigned char *on_row(void *user, int y)
 {
     (void) user;
-    if (y == 0) memcpy(s_px0, row, 4);
     s_rows++;
-    s_sum += (unsigned long long) row[0] + row[s_bpl / 2] + row[s_bpl - 1];
-    return 0;
+    if (y == 0) return s_first;
+    return s_rowbuf[y & 1];
 }
 
 static long long now_ms(void)
@@ -42,8 +44,7 @@ static void meminfo(const char *tag)
         return;
     }
     while (fgets(line, sizeof line, f) != NULL) {
-        if (strncmp(line, "MemFree:", 8) == 0 ||
-            strncmp(line, "MemAvailable:", 13) == 0) {
+        if (strncmp(line, "MemFree:", 8) == 0) {
             fprintf(stderr, "[mem] %-14s %s", tag, line);
         }
     }
@@ -53,7 +54,9 @@ static void meminfo(const char *tag)
 int main(void)
 {
     struct x11_conn c;
+    unsigned long long sum = 0;
     long long t0, t1;
+    int i;
 
     fprintf(stderr, "[test] start\n");
     meminfo("before");
@@ -64,10 +67,14 @@ int main(void)
     }
     fprintf(stderr, "[test] connected root=0x%x %dx%d depth=%d bpp=%d line=%d lsb=%d\n",
             c.root, c.width, c.height, c.depth, c.bpp, c.bytes_per_line, c.lsb_first);
+    if (c.bytes_per_line > ROW_MAX) {
+        fprintf(stderr, "[test] line too long (%d)\n", c.bytes_per_line);
+        x11_close(&c);
+        return 3;
+    }
     meminfo("after-open");
 
     t0 = now_ms();
-    s_bpl = c.bytes_per_line;
     if (x11_get_image_rows(&c, on_row, NULL) != 0) {
         fprintf(stderr, "[test] x11_get_image_rows failed\n");
         x11_close(&c);
@@ -75,8 +82,11 @@ int main(void)
     }
     t1 = now_ms();
 
+    for (i = 0; i < c.bytes_per_line; i++) {
+        sum += (unsigned long long) s_first[i] + s_rowbuf[0][i] + s_rowbuf[1][i];
+    }
     fprintf(stderr, "[test] captured %d rows in %lld ms, px0=%02x %02x %02x %02x sum=%llu\n",
-            s_rows, t1 - t0, s_px0[0], s_px0[1], s_px0[2], s_px0[3], s_sum);
+            s_rows, t1 - t0, s_first[0], s_first[1], s_first[2], s_first[3], sum);
     meminfo("after-capture");
 
     x11_close(&c);

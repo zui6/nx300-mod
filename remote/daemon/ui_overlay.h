@@ -9,11 +9,11 @@
  * 传感器画面上，结果应与原机屏幕逐像素一致。
  *
  * 用法：
- *   ui_overlay_prepare()   —— 需要时刷新（首次 / 有输入之后），内部会限频
- *   ui_overlay_blend()     —— 把缓存好的 UI 合到一帧 NV12 上
+ *   ui_overlay_prepare()        —— 需要时刷新（首次 / 有输入之后），内部会限频
+ *   ui_overlay_blend_planar()   —— 把缓存好的 UI 合到平面 YCbCr 上
  *
- * ui_overlay_blend() 会直接改写传入的缓冲区，所以调用方必须先自己 memcpy
- * 一份，不能拿 daemon 正在读写的相机缓冲去合。
+ * 合到平面上而不是 NV12：JPEG 编码本来就要把 NV12 拆成平面，UI 直接合进
+ * 那份平面里，就省掉一次整帧拷贝（576 KB，每帧 ~8 ms）。
  */
 
 /* 刷新间隔下限：两次抓屏之间至少隔这么久（毫秒），防止连续输入打爆 CPU */
@@ -31,9 +31,11 @@ void ui_overlay_invalidate(void);
  * 抓屏本身要几百毫秒，所以调用方应把它放在「这一帧本来就要多花时间」的位置。 */
 int ui_overlay_prepare(int min_interval_ms);
 
-/* 把 UI 合到 nv12（w*h*3/2 字节，Y 平面在前、UV 交错在后）上。
+/* 把 UI 合到平面 YCbCr 上：y 是 w*h 的亮度，cb / cr 各是 w*h/4 的色度，
+ * 尺寸必须和缓存一致（也就是只能合到源分辨率的平面上）。
  * 没有可用缓存、或尺寸对不上时直接返回，不改缓冲区。 */
-void ui_overlay_blend(unsigned char *nv12, int w, int h);
+void ui_overlay_blend_planar(unsigned char *y, unsigned char *cb, unsigned char *cr,
+                             int w, int h);
 
 /* 释放缓存 */
 void ui_overlay_release(void);

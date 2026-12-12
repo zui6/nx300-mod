@@ -18,4 +18,13 @@ int jpeg_nv12_encode(const unsigned char *nv12, int width, int height,
                      int quality, int scale, int expand_range,
                      unsigned char **out, unsigned long *out_len);
 
+/*
+ * 同上，但先把 UI 层（ui_overlay 的缓存）合进平面再编码，省掉一次整帧拷贝。
+ * 只支持原始尺寸（scale 固定为 1），因为 UI 缓存是按源分辨率存的。
+ * 调用前要 ui_overlay_prepare() 过一次；没有可用缓存时合成就等于不做事。
+ */
+int jpeg_nv12_encode_ui(const unsigned char *nv12, int width, int height,
+                        int quality, int expand_range,
+                        unsigned char **out, unsigned long *out_len);
+
 #endif

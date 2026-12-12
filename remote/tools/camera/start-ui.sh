@@ -30,7 +30,7 @@ if listening 8083; then
     echo "proxy :8083 已在运行"
 else
     cd "$(dirname "$PROXY")" || exit 1
-    setsid nohup ./mjpeg_proxy-ui 8083 1 70 0 8082 1 1000 \
+    setsid nohup ./mjpeg_proxy-ui 8083 1 70 0 8082 1 2000 \
         > /tmp/mjpeg_proxy_ui.log 2>&1 &
     echo "proxy :8083 已启动（日志 /tmp/mjpeg_proxy_ui.log）"
 fi

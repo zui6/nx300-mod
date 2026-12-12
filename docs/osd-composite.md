@@ -13,23 +13,27 @@
 
 ## 方案
 
-daemon 侧合成（`remote/daemon/ui_overlay.c` + `liveview.c`）：
+daemon 侧合成（`remote/daemon/ui_overlay.c` + `jpeg_nv12.c` + `liveview.c`）：
 
 1. `liveview_get()` 从 `/dev/mem` 的 LCD 视频面拿当前 NV12 帧
-2. `frame_with_ui()` 把帧**拷贝**到常驻缓冲（绝不能直接改 `s_nv12_mem`，那是相机正在扫描输出的缓冲）
-3. `ui_overlay_prepare(ui_ms)`：UI 层缓存过期才重抓（抓屏贵），间隔下限 150 ms；被 `invalidate()` 标记过（注入按键、客户端带 `refresh=1`）就立刻重抓
-4. `ui_overlay_blend()`：按**预乘 alpha** 把 UI 层合到 NV12 上
-   - 亮度逐像素 `Y = ui_y + video * (255 - a) / 255`
-   - 色度每 2×2 只做一次，用块内平均 alpha，避免边缘偏色
-   - 用行可见性标记跳过整行没 UI 的行
-5. `jpeg_nv12_encode()` 一次编码输出
+2. `ui_overlay_prepare(ui_ms)`：UI 层缓存过期才重抓（抓屏贵），间隔下限 150 ms；被 `invalidate()` 标记过（注入按键、客户端带 `refresh=1`）就立刻重抓
+3. `jpeg_nv12_encode_ui()` 一次做完：
+   - `fill_planes()` 把 NV12 拆成 Y / Cb / Cr 平面（编码本来就要拆）
+   - `ui_overlay_blend_planar()` 按**预乘 alpha** 把 UI 层合到平面上
+     - 亮度逐像素 `Y = ui_y + video * (255 - a) / 255`
+     - 色度每 2×2 只做一次，用块内平均 alpha，避免边缘偏色；单独一趟扫
+     - 用行可见性标记跳过整行没 UI 的行
+   - `encode_planes()` 编码输出
 
-### UI 层抓取：按行流式，不留整屏缓冲
+**没有帧拷贝**：UI 直接合进编码用的平面，省掉一次 576 KB 的 memcpy（每帧约 8 ms）。
+代价是 UI 路径只支持 `scale=1`（平面要和 UI 缓存同尺寸）；`uijpeg` 的 `scale` 参数因此被忽略。
 
-`x11_capture.c` **直接说 X11 线协议**（进程内 `GetImage`，不走 libX11，相机上没有 `.Xauthority`），并且**按行流式**读：socket 上读一行、回调一行，转换时直接按旋转坐标写进缓存，**不再有整屏 RGBA 缓冲，也不再有旋转副本**。
+### UI 层抓取：按行流式 + 按块转置，不留整屏缓冲
+
+`x11_capture.c` **直接说 X11 线协议**（进程内 `GetImage`，不走 libX11，相机上没有 `.Xauthority`），并且**按行流式**读：每读一行之前先问调用方「这一行放哪」，直接读进调用方的缓冲，**不再有整屏 RGBA 缓冲，也不再有旋转副本**。
 
 - 根窗口是 480×800 竖屏，画面是 800×480：`out(x, y) = in(行 = x, 列 = 479 - y)`
-- 相邻两行输入（对应输出相邻两列）凑一个 2×2 色度块，所以行缓冲只有两行（< 4 KB）
+- 转换按块转置：先攒 16 行输入（`TILE_ROWS`，都在 L1/L2 里），再一次把同一输出行的 16 个像素连续写出去，落在同一条 cache line 上。块大小可用 `NX_TILE_ROWS` 调（2–64，默认 16）
 - **不再回退 xwd**：xwd 路径要先攒整屏 RGB（1.5 MB）再旋转出第二份，峰值会顶到 OOM
 - setup reply 按标准偏移解析（vendor 长度在 24、format 列表在 `40 + pad(vendor)`、之后才是 screen）；标准位置对不上才扫描「像 screen 头」的 40 字节块
 - **image-byte-order 在偏移 30**（旧代码读 16，读到的是 resource-id-mask 的字节，通道顺序会整体反）。本机是 LSBFirst，内存里是 **B,G,R,X**
@@ -46,7 +50,7 @@ daemon 侧合成（`remote/daemon/ui_overlay.c` + `liveview.c`）：
 
 ```text
 mjpeg_proxy <端口> [scale] [q] [fps] [daemon端口] [ui] [ui_ms]
-mjpeg_proxy 8083 1 70 0 8082 1 1000
+mjpeg_proxy 8083 1 70 0 8082 1 2000
 ```
 
 `ui=1` 时改抓 `/api/v1/liveview/uijpeg` 并带上 `ui_ms`；客户端连上时强制 `refresh=1` 一次。代理本身仍然只服务一个客户端（后来者踢掉旧的）、64 KB 发送缓冲。
@@ -55,14 +59,14 @@ mjpeg_proxy 8083 1 70 0 8082 1 1000
 
 | 项 | 大小 |
 |---|---|
-| 合成帧副本（800×480 NV12） | 576 KB |
 | UI 层亮度 `s_y` | 384 KB |
 | UI 层色度 `s_uv` | 192 KB |
 | UI 层 alpha `s_a` | 384 KB |
-| 抓屏行缓冲（两行） | < 4 KB |
+| 抓屏块缓冲（16 行 × 1920 字节） | 30 KB |
 | JPEG 平面 + 输出缓冲 | ~640 KB |
 
-daemon 侧常驻约 **2.2 MB**、峰值约 **2.4 MB**（旧实现的抓屏路径峰值 4.5 MB）。另外 X server 自己为 `GetImage` 回复会瞬时占 ~1.5 MB，抓完即释放。相机空闲内存 5–9 MB，所以：
+daemon 侧常驻约 **1.7 MB**、峰值约 **1.9 MB**（旧实现：帧副本 + 整屏 RGBA + 旋转副本，峰值 4.5 MB）。
+另外 X server 自己为 `GetImage` 回复会瞬时占 ~1.5 MB，抓完即释放。相机空闲内存 5–9 MB，所以：
 
 - 只在**实验端口**起新实例，不替换稳定的生产 daemon
 - 同时只允许 **1 个观看端**
@@ -72,12 +76,15 @@ daemon 侧常驻约 **2.2 MB**、峰值约 **2.4 MB**（旧实现的抓屏路径
 
 | 步骤 | 耗时 |
 |---|---|
-| X11 流式抓屏 + 转 YUV/alpha | 150–260 ms（其中纯抓屏约 41 ms，转换占大头） |
-| 合成到 NV12 | 14–17 ms |
-| JPEG 编码（800×480 q=70） | 47–61 ms |
-| MJPEG 带 UI 推流 | 约 7.5 fps（`ui_ms=1000`，UI 不变时只跑合成+编码） |
+| X11 流式抓屏（纯读 socket） | 约 40 ms |
+| 转置成 Y/UV/alpha | 80–140 ms（亮度 50–100 + 色度 20–40），每次抓屏跑一次 |
+| 铺平面 + 合成 + 编码（`ui_ms` 之外每帧都跑） | 约 40 ms（黑帧 + UI）到 60 ms（真实画面 + UI） |
+| MJPEG 带 UI 推流 | 10.4–11.0 fps，帧间隔中位 84 ms / p90 124 ms（`ui_ms=2000`） |
 
-`ui_ms` 决定 UI 层重抓频率：稳态下抓屏被跳过，每帧只剩合成 + 编码。
+对照：纯视频 `:8081` 约 20 fps；老路径叠 20 Hz OSD 轮询约 15.5 fps 但 OSD 会滞后。
+
+`ui_ms` 决定 UI 层重抓频率：稳态下抓屏被跳过，每帧只剩合成 + 编码。带 UI 的帧比纯视频大（56 KB vs 37 KB），
+编码时间跟着涨，而编码主要卡在这台机器的内存带宽上（L2 只有 64 KB），所以降 JPEG 质量换不来多少帧率。
 
 ## 上机步骤
 

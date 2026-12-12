@@ -270,15 +270,13 @@ void x11_close(struct x11_conn *c)
 }
 
 /*
- * 抓一帧根窗口，逐行交给 fn。
- * 行缓冲只有两行（奇偶行各一个），回调返回非 0 时剩下的数据读掉丢弃，
- * 这样连接还能继续用下一次请求。
+ * 抓一帧根窗口。每读一行之前先问 fn 这一行放哪，直接读进调用方的缓冲；
+ * fn 返回 NULL 就把剩下的数据读掉丢弃，这样连接还能继续用下一次请求。
  */
 int x11_get_image_rows(struct x11_conn *c, x11_row_fn fn, void *user)
 {
     unsigned char req[20];
     unsigned char head[32];
-    unsigned char *buf = NULL;
     unsigned int data_len, consumed, y, h, bpl;
     int aborted = 0;
 
@@ -316,18 +314,18 @@ int x11_get_image_rows(struct x11_conn *c, x11_row_fn fn, void *user)
         return -1;
     }
 
-    buf = (unsigned char *) malloc(2u * (size_t) bpl);
-    if (buf == NULL) return -1;
-
     consumed = 0;
     for (y = 0; y < h; y++) {
-        unsigned char *row = buf + (size_t) (y & 1u) * bpl;
-        if (read_all(c->fd, row, bpl) != 0) { free(buf); return -1; }
-        consumed += bpl;
-        if (!aborted && fn(user, row, (int) y) != 0) aborted = 1;
-    }
+        unsigned char *dst = aborted ? NULL : fn(user, (int) y);
 
-    free(buf);
+        if (dst == NULL) {
+            aborted = 1;
+            if (drain(c->fd, bpl) != 0) return -1;
+        } else if (read_all(c->fd, dst, bpl) != 0) {
+            return -1;
+        }
+        consumed += bpl;
+    }
 
     if (data_len > consumed && drain(c->fd, data_len - consumed) != 0) return -1;
     return aborted ? -1 : 0;
