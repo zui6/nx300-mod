@@ -8,6 +8,16 @@
 | `lut-port/smartfilter-s2/` | AGPL-3.0（见 `lut-port/smartfilter-s2/LICENSE`） | 原 `zui6/nx300-lut-port` |
 | `lut-port/` 其余部分、`webroot/`、`tools/`、`docs/` | AGPL-3.0（本仓库 LICENSE） | 本项目 |
 
+## 来源链（各部分的直接上游）
+
+| 本仓库路径 | 直接上游 | 上游许可 | 说明 |
+|---|---|---|---|
+| `lut-port/`（含 `smartfilter-s2/`） | [`YeJianbo/nx300m-mod`](https://github.com/YeJianbo/nx300m-mod) 的机内 LUT 后端（`runtime/`、ABI7 Session） | AGPL-3.0 | 把 NX300M 1.15 的 LUT 后端移植到 NX300 1.45，只替换符号 / GOT / 调用点绑定 |
+| `remote/`（daemon、`mjpeg_proxy` 等） | `mewlips/nx-remote-controller-mod` | **未随本仓库带入** | daemon 的 API 形态（`/api/v1/liveview/get`、`/api/v1/osd/get`、params / fields）、`/dev/mem` 取 NV12、xwd 抓屏均沿用该上游；原仓库 `zui6/nx300-remote` 自身声明为 MIT。若该上游为 copyleft 许可，衍生部分以其为准 |
+| `webroot/` | `YeJianbo/nx300m-mod` 运行时 `web_root` 的静态文件 | AGPL-3.0 | 只放覆盖用的改动文件 |
+
+本仓库整体按 **AGPL-3.0** 发布；各部分沿用其上游的许可与版权声明，本仓库不对上游许可做兼容性裁定。
+
 ## 历史来源（已归档）
 
 本仓库的内容合并自两个已归档的仓库，原始提交历史保留在那边：
