@@ -85,9 +85,15 @@ daemon 侧常驻约 **2.2 MB**、峰值约 **2.4 MB**（旧实现的抓屏路径
 2. 传到 SD（**见下面「SD 卡的坑」：用 FTP 传到新文件名，不要覆盖已有文件**）
 3. 起实验实例（**不碰** `:80` 的生产 daemon 和 `:8081` 的现有代理）：
    ```sh
+   sh /mnt/mmc/nx-t-ui2/start-ui.sh        # 幂等，已在跑就跳过
+   ```
+   脚本内容等价于：
+   ```sh
    cd /mnt/mmc/nx-t-ui2 && DISPLAY=:0 NX_HTTP_PORT=8082 setsid nohup ./nx-daemon-ui-c > /tmp/nx-daemon-ui.log 2>&1 &
    cd /mnt/mmc/nx-t-ui  && setsid nohup ./mjpeg_proxy-ui 8083 1 70 0 8082 1 1000 > /tmp/mjpeg_proxy_ui.log 2>&1 &
    ```
+   实例不是 autoexec 启动的，**相机重启后要手动再跑一次**；没跑时网页自动退回 `:8081` + OSD 轮询，功能不受影响。
+   想开机自启的话，可以把这两行挂到 `/mnt/mmc/nx300m-mod/mfw-service-entry.sh`（autoexec.sh 会调它）——但那会改启动链，要先确认。
 4. 单帧验证：`curl -s -o /tmp/ui.jpg "http://127.0.0.1:8082/api/v1/liveview/uijpeg?q=70&scale=1&refresh=1"`，确认 OSD 在画面上、位置和颜色正确
 5. 浏览器打开 `http://<相机IP>:8083/`，确认是带菜单的连续画面
 6. 网页侧（`webroot/js/`，从相机拉下来改的）：
