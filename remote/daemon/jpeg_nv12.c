@@ -212,6 +212,14 @@ int jpeg_nv12_encode(const unsigned char *nv12, int width, int height,
     *out = NULL;
     *out_len = 0;
 
+    /* 输出缓冲必须先有：libjpeg 写文件头（SOI）时是直接往 next_output_byte 写字节、
+     * 写完才判断缓冲够不够，s_out 还是 NULL 的新进程会在这一字节上段错误。 */
+    if (s_out_cap == 0) {
+        s_out = (unsigned char *) malloc(65536);
+        if (s_out == NULL) return -1;
+        s_out_cap = 65536;
+    }
+
     /* 每帧独立创建压缩器：常驻复用会在出错后残留状态，实测会导致请求挂死。 */
     s_cinfo.err = jpeg_std_error(&s_jerr.pub);
     s_jerr.pub.error_exit = nx_error_exit;

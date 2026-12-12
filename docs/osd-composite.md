@@ -17,18 +17,30 @@ daemon 侧合成（`remote/daemon/ui_overlay.c` + `liveview.c`）：
 
 1. `liveview_get()` 从 `/dev/mem` 的 LCD 视频面拿当前 NV12 帧
 2. `frame_with_ui()` 把帧**拷贝**到常驻缓冲（绝不能直接改 `s_nv12_mem`，那是相机正在扫描输出的缓冲）
-3. `ui_overlay_prepare(ui_ms)`：UI 层缓存过期才重抓（抓屏贵），间隔下限 150 ms
+3. `ui_overlay_prepare(ui_ms)`：UI 层缓存过期才重抓（抓屏贵），间隔下限 150 ms；被 `invalidate()` 标记过（注入按键、客户端带 `refresh=1`）就立刻重抓
 4. `ui_overlay_blend()`：按**预乘 alpha** 把 UI 层合到 NV12 上
    - 亮度逐像素 `Y = ui_y + video * (255 - a) / 255`
    - 色度每 2×2 只做一次，用块内平均 alpha，避免边缘偏色
    - 用行可见性标记跳过整行没 UI 的行
 5. `jpeg_nv12_encode()` 一次编码输出
 
-UI 层抓取（`ui_overlay.c` + `x11_capture.c`）：
+### UI 层抓取：按行流式，不留整屏缓冲
 
-- 首选 `x11_capture.c`：**直接说 X11 线协议**（进程内 `GetImage`，不走 libX11，相机上没有 `.Xauthority`）
-- 失败回退 `screen_capture_rgba()`（起 `xwd` 子进程解析 XWD，几百毫秒）
-- X server 不给 alpha 时回退到亮度阈值（`r+g+b > 90` 视为 UI）
+`x11_capture.c` **直接说 X11 线协议**（进程内 `GetImage`，不走 libX11，相机上没有 `.Xauthority`），并且**按行流式**读：socket 上读一行、回调一行，转换时直接按旋转坐标写进缓存，**不再有整屏 RGBA 缓冲，也不再有旋转副本**。
+
+- 根窗口是 480×800 竖屏，画面是 800×480：`out(x, y) = in(行 = x, 列 = 479 - y)`
+- 相邻两行输入（对应输出相邻两列）凑一个 2×2 色度块，所以行缓冲只有两行（< 4 KB）
+- **不再回退 xwd**：xwd 路径要先攒整屏 RGB（1.5 MB）再旋转出第二份，峰值会顶到 OOM
+- setup reply 按标准偏移解析（vendor 长度在 24、format 列表在 `40 + pad(vendor)`、之后才是 screen）；标准位置对不上才扫描「像 screen 头」的 40 字节块
+- **image-byte-order 在偏移 30**（旧代码读 16，读到的是 resource-id-mask 的字节，通道顺序会整体反）。本机是 LSBFirst，内存里是 **B,G,R,X**
+
+### alpha 怎么用
+
+合成按预乘 over：`out = ui + video * (255 - a) / 255`，缓存里存的是已乘 alpha 的 Y / UV。
+
+- 相机 X 根窗口 depth=24，每像素第 4 字节可能是填充字节
+- 第 4 字节**全 0 或全 0xff 一律视为不可用**，退回亮度阈值（`r+g+b > 90` 视为 UI，UI 层里视频区域是纯黑）
+- 只有 alpha 真的有变化才按 alpha 合成 —— 否则「整屏不透明」会被当成「整屏都是 UI」，黑底菜单会连视频一起盖掉
 
 推流侧（`remote/tools/camera/mjpeg_proxy.c`）新增三个可选参数：
 
@@ -39,7 +51,7 @@ mjpeg_proxy 8083 1 70 0 8082 1 1000
 
 `ui=1` 时改抓 `/api/v1/liveview/uijpeg` 并带上 `ui_ms`；客户端连上时强制 `refresh=1` 一次。代理本身仍然只服务一个客户端（后来者踢掉旧的）、64 KB 发送缓冲。
 
-## 内存预算（必须先算）
+## 内存预算
 
 | 项 | 大小 |
 |---|---|
@@ -47,29 +59,70 @@ mjpeg_proxy 8083 1 70 0 8082 1 1000
 | UI 层亮度 `s_y` | 384 KB |
 | UI 层色度 `s_uv` | 192 KB |
 | UI 层 alpha `s_a` | 384 KB |
-| 抓屏 RGBA（瞬时，用完即释放） | 1.5 MB |
-| JPEG 输出缓冲 | ~50 KB |
+| 抓屏行缓冲（两行） | < 4 KB |
+| JPEG 平面 + 输出缓冲 | ~640 KB |
 
-峰值约 **3 MB**，常驻约 1.5 MB。相机空闲内存只有 5–9 MB，所以：
+daemon 侧常驻约 **2.2 MB**、峰值约 **2.4 MB**（旧实现的抓屏路径峰值 4.5 MB）。另外 X server 自己为 `GetImage` 回复会瞬时占 ~1.5 MB，抓完即释放。相机空闲内存 5–9 MB，所以：
 
 - 只在**实验端口**起新实例，不替换稳定的生产 daemon
 - 同时只允许 **1 个观看端**
-- 上机前确认空闲内存，全程有人盯着，随时能拔电
+- 上机前确认空闲内存，全程有人盯着
+
+## 实测数据（NX300 1.45，2026-12-12）
+
+| 步骤 | 耗时 |
+|---|---|
+| X11 流式抓屏 + 转 YUV/alpha | 150–260 ms（其中纯抓屏约 41 ms，转换占大头） |
+| 合成到 NV12 | 14–17 ms |
+| JPEG 编码（800×480 q=70） | 47–61 ms |
+| MJPEG 带 UI 推流 | 约 7.5 fps（`ui_ms=1000`，UI 不变时只跑合成+编码） |
+
+`ui_ms` 决定 UI 层重抓频率：稳态下抓屏被跳过，每帧只剩合成 + 编码。
 
 ## 上机步骤
 
-1. 部署二进制到 SD（`pipe.py deploy` 会自动留 `.bak`）：
-   - `remote/daemon/build-neon.ps1` 的产物 `nx-daemon-ui` → `/mnt/mmc/nx-t-ui/nx-daemon-ui`
-   - `remote/tools/camera/mjpeg_proxy.c` 的产物 → `/mnt/mmc/nx-t-ui/mjpeg_proxy-ui`
-2. 起实验实例（**不碰** `:80` 的生产 daemon 和 `:8081` 的现有代理）：
+1. 编译：`remote/daemon/build-neon.ps1` → `nx-daemon-ui`；`remote/tools/camera/mjpeg_proxy.c` → `mjpeg_proxy-ui`
+2. 传到 SD（**见下面「SD 卡的坑」：用 FTP 传到新文件名，不要覆盖已有文件**）
+3. 起实验实例（**不碰** `:80` 的生产 daemon 和 `:8081` 的现有代理）：
    ```sh
-   /mnt/mmc/nx-t-ui/nx-daemon-ui --listen 0.0.0.0:8082 &      # 若 daemon 支持 --listen
-   /mnt/mmc/nx-t-ui/mjpeg_proxy-ui 8083 1 70 0 8082 1 1000 &
+   cd /mnt/mmc/nx-t-ui2 && DISPLAY=:0 NX_HTTP_PORT=8082 setsid nohup ./nx-daemon-ui-c > /tmp/nx-daemon-ui.log 2>&1 &
+   cd /mnt/mmc/nx-t-ui  && setsid nohup ./mjpeg_proxy-ui 8083 1 70 0 8082 1 1000 > /tmp/mjpeg_proxy_ui.log 2>&1 &
    ```
-3. 单帧验证：`curl -s -o /tmp/ui.jpg "http://127.0.0.1:8082/api/v1/liveview/uijpeg?q=70&scale=1&ui_ms=1000&refresh=1"`，确认 OSD 在画面上、位置正确
-4. 浏览器打开 `http://<相机IP>:8083/`，确认是带菜单的连续画面
-5. 记录前后 `free -m` 与 daemon 的 CPU 时间
+4. 单帧验证：`curl -s -o /tmp/ui.jpg "http://127.0.0.1:8082/api/v1/liveview/uijpeg?q=70&scale=1&refresh=1"`，确认 OSD 在画面上、位置和颜色正确
+5. 浏览器打开 `http://<相机IP>:8083/`，确认是带菜单的连续画面
 6. 正常后：把网页 UI 的取景 `<img>` 指到 `:8083`，并停掉 `osd.js` 的 RGBA 轮询
+
+## 踩过的坑
+
+### 1) 「新进程的第一帧 JPEG 必崩」——不是内存问题
+
+一开始把相机重启归因于合成路径的内存峰值（4.5 MB），改到 2.4 MB 后**照样重启**，而且 8 MB 空闲时也崩。最后定位到 `jpeg_nv12.c`：
+
+```c
+static unsigned char *s_out = NULL;      /* 初始为 NULL */
+static void nx_dst_init(j_compress_ptr c) {
+    s_dst.pub.next_output_byte = s_out;   /* NULL */
+    s_dst.pub.free_in_buffer = s_out_cap; /* 0 */
+}
+```
+
+libjpeg 写文件头（SOI）时是**先往 `next_output_byte` 写字节、写完才判断缓冲够不够**，于是 `s_out` 还是 NULL 的新进程会在这一字节上段错误。生产 daemon 之所以没事，只是因为它的 `s_out` 早被之前的请求分配过了。
+
+修法：进压缩器之前先 `malloc(65536)`，失败就返回 -1。
+
+定位方法（都留在 `remote/daemon/` 里）：
+
+- `jpeg_only_test.c`：只编码，不抓屏不合成 → 区分「内存不够」和「编码本身有问题」
+- `ui_capture_test.c`：只抓屏 + 打印内存 → 证明抓屏本身安全
+- `ui_composite_test.c`：抓屏 → 转换 → 合成到黑帧 → 编码，全链路逐步打印内存
+
+排查时让程序**前台跑、stderr 直接走 telnet**，这样即使相机崩了也能拿到崩溃前的全部输出；日志写 `/tmp`（tmpfs）的话重启就没了。
+
+### 2) SD 卡的坑
+
+- 这张卡的 exfat 目录里存在**同名重复目录项**，`mv -f` 覆盖已有文件后重启会退回旧内容（新建文件不受影响）
+- 所以部署一律 **FTP 传到新文件名**（`ftpd -w /mnt/mmc/`，匿名可写），不覆盖、不 rename
+- 验证阶段尽量**不写卡**：二进制 `wget` 到 `/tmp`、日志写 `/tmp`、产物用 `nc` 取回
 
 ## 回滚
 
@@ -77,6 +130,6 @@ mjpeg_proxy 8083 1 70 0 8082 1 1000
 
 ## 已知限制
 
-- UI 判定依赖 X11 层的 alpha；没有 alpha 时退化为亮度阈值，偏暗的 UI 元素会丢
-- 抓屏成本决定 OSD 刷新率：`ui_ms` 最小 150 ms，xwd 回退路径下实际只能 1–2 秒一次
-- 合成是 CPU 软编（libjpeg-turbo NEON），单帧 800×480 约 42–61 ms；不做硬件 JPEG（`/dev/d4_jpeg` 与拍照争用、BMA 分配未知）
+- 抓屏成本决定 OSD 刷新率：`ui_ms` 最小 150 ms；抓屏 + 转换 150–260 ms，所以 UI 变化最快也就 3–4 fps
+- UI 判定依赖 X11 层的 alpha；alpha 不可用时退化为亮度阈值，偏暗的 UI 元素会丢
+- 合成是 CPU 软编（libjpeg-turbo NEON），单帧 800×480 约 47–61 ms；不做硬件 JPEG（`/dev/d4_jpeg` 与拍照争用、BMA 分配未知）

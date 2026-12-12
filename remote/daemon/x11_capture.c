@@ -10,8 +10,11 @@
  *   xwd 每次要 fork+exec、经管道搬 1.5MB，实测 **300ms/次**，最多 3fps。
  *   进程内 GetImage 走同一条 X 连接，实测 30–50ms 量级。
  *
+ * 为什么不整屏读进一块缓冲：
+ *   相机空闲内存只有 5MB，1.5MB 的整屏缓冲加上合成用的缓存会顶到 OOM。
+ *   这里按行读、逐行回调，峰值只有两行（< 4KB）。
+ *
  * 前提：相机的 X server 没有 .Xauthority，认证为空（已确认 /root/.Xauthority 不存在）。
- * 如果以后开了访问控制，这里会握手失败，上层退回 xwd 路径即可。
  */
 
 #include <errno.h>
@@ -63,6 +66,19 @@ static int write_all(int fd, const void *buf, size_t len)
         }
         p += n;
         len -= (size_t) n;
+    }
+    return 0;
+}
+
+/* 把剩下的 len 字节读掉丢掉，保持这条连接上的请求/回复对齐 */
+static int drain(int fd, unsigned int len)
+{
+    unsigned char junk[512];
+
+    while (len > 0) {
+        const size_t n = (len > sizeof(junk)) ? sizeof(junk) : (size_t) len;
+        if (read_all(fd, junk, n) != 0) return -1;
+        len -= (unsigned int) n;
     }
     return 0;
 }
@@ -129,9 +145,9 @@ int x11_open(struct x11_conn *c, const char *display)
     unsigned char req[16];
     unsigned char head[8];
     unsigned char *reply = NULL;
-    unsigned int total, extra, vendor_len, num_screens, num_formats;
-    unsigned int off, i;
-    int fd;
+    unsigned int total, extra, vendor_len, num_formats;
+    unsigned int fmt_off, off, i;
+    int bits = 0, pad_bits, fd;
 
     if (c == NULL) return -1;
     memset(c, 0, sizeof(*c));
@@ -175,21 +191,26 @@ int x11_open(struct x11_conn *c, const char *display)
         free(reply); close(fd); return -1;
     }
 
-    num_screens = reply[14];
-    num_formats = reply[15];
-    vendor_len = u16le(reply + 8);
-    c->lsb_first = (reply[16] == 0);
-
     /*
-     * 这台相机的 X server（X.Org 1.1x）回复头比标准多了十几个字节：
-     * vendor_len 实际在 offset 24、vendor 在 40、screen 在 116，
-     * 而标准是 8 / 26 / 116 之外的位置。所以不能只按标准偏移解析。
-     *
-     * 做法：先按标准偏移试；校验不过就在回复里扫描「像 screen 头」的 40 字节块。
-     * screen 头判据：root!=0、宽高在 16..4096、depth 1..32、n_depths 1..16。
+     * setup reply 的字段位置（含前面 8 字节的头）：
+     *   24 vendor 长度 | 26 最大请求长度 | 28 screen 数 | 29 format 数
+     *   30 image-byte-order | 33 scanline-pad | 40 vendor 串
+     *   然后是 format 列表（每个 8 字节），再往后才是 screen 列表。
      */
-    off = 26 + ((vendor_len + 3) & ~3u) + num_formats * 8;
+    if (total < 40) {
+        fprintf(stderr, "[x11] setup too short (%u)\n", total);
+        free(reply); close(fd); return -1;
+    }
+    vendor_len = u16le(reply + 24);
+    num_formats = reply[29];
+    c->lsb_first = (reply[30] == 0);
+    pad_bits = reply[33];
+    fmt_off = 40 + ((vendor_len + 3) & ~3u);
+
+    off = fmt_off + num_formats * 8;
     if (!screen_plausible(reply, total, off)) {
+        /* 标准位置对不上就在回复里扫一个「像 screen 头」的 40 字节块。
+         * 判据：root!=0、宽高在 16..4096、depth 1..32、n_depths 1..16。 */
         unsigned int probe;
         int found = 0;
         for (probe = 8; probe + 40 <= total; probe++) {
@@ -207,14 +228,36 @@ int x11_open(struct x11_conn *c, const char *display)
     c->height = (int) u16le(reply + off + 22);
     c->depth = reply[off + 38];
 
+    /* format 列表里找这个 depth 的每像素位数和行填充 */
+    if (fmt_off + num_formats * 8 <= total) {
+        for (i = 0; i < num_formats; i++) {
+            const unsigned char *f = reply + fmt_off + i * 8;
+            if (f[0] == c->depth) { bits = f[1]; pad_bits = f[2]; break; }
+        }
+    }
+    if (bits == 0) bits = (c->depth >= 24) ? 32 : 16;   /* 格式表不可信时按常见值 */
+    if (pad_bits < 8) pad_bits = 32;
+
     free(reply);
 
-    c->fd = fd;
-    c->bpp = 4;              /* 24/32 位深度都是每像素 4 字节 */
+    if (bits != 32) {
+        fprintf(stderr, "[x11] unsupported bits-per-pixel %d (depth %d)\n", bits, c->depth);
+        close(fd);
+        return -1;
+    }
+    /* 每行按 scanline-pad（位）对齐 */
+    c->bpp = 4;
+    {
+        const unsigned int row_bits = (unsigned int) c->width * 32u;
+        const unsigned int pad = (unsigned int) pad_bits;
+        c->bytes_per_line = (int) (((row_bits + pad - 1u) / pad) * (pad / 8u));
+    }
 
-    fprintf(stderr, "[x11] connected root=0x%x %dx%d depth=%d order=%s\n",
+    c->fd = fd;
+
+    fprintf(stderr, "[x11] connected root=0x%x %dx%d depth=%d order=%s line=%d\n",
             c->root, c->width, c->height, c->depth,
-            c->lsb_first ? "lsb" : "msb");
+            c->lsb_first ? "lsb(b,g,r,x)" : "msb(r,g,b,x)", c->bytes_per_line);
     return 0;
 }
 
@@ -227,21 +270,23 @@ void x11_close(struct x11_conn *c)
 }
 
 /*
- * 抓一帧根窗口。成功返回 0，*out 是 malloc 出来的 BGRA 数据（调用方 free）。
- * 注意：X11 不保证第 4 字节是 alpha —— 若根窗口是 24 位深度，那个字节会是 0，
- * 上层需要自己判断并回退。
+ * 抓一帧根窗口，逐行交给 fn。
+ * 行缓冲只有两行（奇偶行各一个），回调返回非 0 时剩下的数据读掉丢弃，
+ * 这样连接还能继续用下一次请求。
  */
-int x11_get_image(struct x11_conn *c, unsigned char **out, int *out_w, int *out_h)
+int x11_get_image_rows(struct x11_conn *c, x11_row_fn fn, void *user)
 {
     unsigned char req[20];
     unsigned char head[32];
-    unsigned int data_len, w, h;
-    unsigned char *buf;
+    unsigned char *buf = NULL;
+    unsigned int data_len, consumed, y, h, bpl;
+    int aborted = 0;
 
-    if (c == NULL || c->fd < 0 || out == NULL) return -1;
+    if (c == NULL || c->fd < 0 || fn == NULL) return -1;
+    if (c->bpp != 4 || c->bytes_per_line < c->width * 4) return -1;
 
-    w = (unsigned int) c->width;
     h = (unsigned int) c->height;
+    bpl = (unsigned int) c->bytes_per_line;
 
     memset(req, 0, sizeof(req));
     req[0] = X_OP_GET_IMAGE;
@@ -252,8 +297,8 @@ int x11_get_image(struct x11_conn *c, unsigned char **out, int *out_w, int *out_
     req[6] = (unsigned char) ((c->root >> 16) & 0xff);
     req[7] = (unsigned char) ((c->root >> 24) & 0xff);
     /* x=0, y=0 */
-    req[12] = (unsigned char) (w & 0xff);
-    req[13] = (unsigned char) ((w >> 8) & 0xff);
+    req[12] = (unsigned char) (c->width & 0xff);
+    req[13] = (unsigned char) ((c->width >> 8) & 0xff);
     req[14] = (unsigned char) (h & 0xff);
     req[15] = (unsigned char) ((h >> 8) & 0xff);
     req[16] = 0xff; req[17] = 0xff; req[18] = 0xff; req[19] = 0xff;
@@ -266,17 +311,24 @@ int x11_get_image(struct x11_conn *c, unsigned char **out, int *out_w, int *out_
     }
 
     data_len = u32le(head + 4) * 4;
-    if (data_len < (unsigned int) (w * h * 4)) {
-        fprintf(stderr, "[x11] short image %u < %u\n", data_len, w * h * 4);
+    if (data_len < bpl * h) {
+        fprintf(stderr, "[x11] short image %u < %u\n", data_len, bpl * h);
         return -1;
     }
 
-    buf = (unsigned char *) malloc(data_len);
+    buf = (unsigned char *) malloc(2u * (size_t) bpl);
     if (buf == NULL) return -1;
-    if (read_all(c->fd, buf, data_len) != 0) { free(buf); return -1; }
 
-    *out = buf;
-    *out_w = (int) w;
-    *out_h = (int) h;
-    return 0;
+    consumed = 0;
+    for (y = 0; y < h; y++) {
+        unsigned char *row = buf + (size_t) (y & 1u) * bpl;
+        if (read_all(c->fd, row, bpl) != 0) { free(buf); return -1; }
+        consumed += bpl;
+        if (!aborted && fn(user, row, (int) y) != 0) aborted = 1;
+    }
+
+    free(buf);
+
+    if (data_len > consumed && drain(c->fd, data_len - consumed) != 0) return -1;
+    return aborted ? -1 : 0;
 }
