@@ -8,6 +8,13 @@
 | `lut-port/smartfilter-s2/` | AGPL-3.0（见 `lut-port/smartfilter-s2/LICENSE`） | 原 `zui6/nx300-lut-port` |
 | `lut-port/` 其余部分、`webroot/`、`tools/`、`docs/` | AGPL-3.0（本仓库 LICENSE） | 本项目 |
 
+## 历史来源（已归档）
+
+本仓库的内容合并自两个已归档的仓库，原始提交历史保留在那边：
+
+- [`zui6/nx300-remote`](https://github.com/zui6/nx300-remote) —— 已归档，对应本仓库 `remote/`
+- [`zui6/nx300-lut-port`](https://github.com/zui6/nx300-lut-port) —— 已归档，对应本仓库 `lut-port/`
+
 ## 引用但未复制的上游
 
 - [`YeJianbo/nx300m-mod`](https://github.com/YeJianbo/nx300m-mod) —— AGPL-3.0。本仓库以 git submodule（`upstream/nx300m-mod`，固定在 `7a82f91915ad9fdb997c436b39e8c20d313a137d`）引用，**未复制其源码**。`webroot/` 里的静态文件是覆盖到该上游运行时 `web_root` 上的改动。
