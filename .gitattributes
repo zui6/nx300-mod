@@ -1,0 +1,8 @@
+* text=auto eol=lf
+*.arm binary
+*.so binary
+*.bin binary
+*.apk binary
+*.i420 binary
+*.raw binary
+*.h264 binary

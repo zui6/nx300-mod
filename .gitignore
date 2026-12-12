@@ -1,0 +1,14 @@
+# 原厂二进制：从不提交，用 tools/fetch_stock.py 从相机拉取
+lut-port/stock/*
+!lut-port/stock/README.md
+lut-port/smartfilter-s2/stock/*
+!lut-port/smartfilter-s2/stock/README.md
+remote/tools/libs264-nx300-patched.so
+
+# Python
+__pycache__/
+*.pyc
+
+# 系统
+.DS_Store
+Thumbs.db

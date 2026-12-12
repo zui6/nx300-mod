@@ -1,0 +1,3 @@
+[submodule "upstream/nx300m-mod"]
+	path = upstream/nx300m-mod
+	url = https://github.com/YeJianbo/nx300m-mod.git
