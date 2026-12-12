@@ -90,7 +90,13 @@ daemon 侧常驻约 **2.2 MB**、峰值约 **2.4 MB**（旧实现的抓屏路径
    ```
 4. 单帧验证：`curl -s -o /tmp/ui.jpg "http://127.0.0.1:8082/api/v1/liveview/uijpeg?q=70&scale=1&refresh=1"`，确认 OSD 在画面上、位置和颜色正确
 5. 浏览器打开 `http://<相机IP>:8083/`，确认是带菜单的连续画面
-6. 正常后：把网页 UI 的取景 `<img>` 指到 `:8083`，并停掉 `osd.js` 的 RGBA 轮询
+6. 网页侧（`webroot/js/`，从相机拉下来改的）：
+   - `viewfinder.js` 的 `addMjpegView()` 优先连 `:8083`；流加载成功就 `osd.stop()` + `osd.clear()`，
+     `:8083` 没起（实验实例不是 autoexec 启动的）就退回 `:8081` 纯视频，并 `restartScreen()` 按用户设置恢复 OSD 轮询
+   - `osd.js` 的 `start()` 在 `streamHasUi` 时直接返回，不再轮询；新增 `clear()` 把画布清成全透明
+   - **画布不能隐藏**：点按对焦 / 双击拍照都挂在 OSD 画布上，所以只清空、不 `hide()`
+   - 部署顺序：FTP 传到 `.new` → 校验 md5 → `rm` 旧文件 → `cp` 新文件 → `sync` → 再 `cp` 到
+     `/tmp/nx300m-mfw/runtime/web_root/js/`（运行时目录开机从卡上重建，两个地方都要改）
 
 ## 踩过的坑
 
