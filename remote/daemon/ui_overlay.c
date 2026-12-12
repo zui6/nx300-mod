@@ -40,14 +40,15 @@
 #define UI_FALLBACK_THRESHOLD 90
 
 static unsigned char *s_y = NULL;    /* w*h     UI 亮度（已乘 alpha） */
-static unsigned char *s_uv = NULL;   /* w*h/2   UI 色度（已乘 alpha，交错） */
+static unsigned char *s_uv = NULL;   /* w*h/2   UI 色度（已乘 alpha，交错），紧跟在 s_y 后面 */
 static unsigned char *s_a = NULL;    /* w*h     alpha 0..255 */
-static unsigned char *s_row = NULL;  /* h       该行是否有可见像素 */
+static unsigned char *s_blk = NULL;  /* (w/8)*h  8 像素块里有没有 UI，合成时只碰这些块 */
 static int s_w = 0;
 static int s_h = 0;
 static int s_valid = 0;
 static int s_dirty = 1;
 static int s_bright = 0;             /* 1 = alpha 不可用，按亮度重建 */
+static unsigned long s_version = 0;  /* UI 可能变了的次数，网页据此决定要不要重取叠加图 */
 static long long s_stamp = 0;
 static long long s_convert_ms = 0;   /* 最近一次抓屏里转置占的时间（诊断用） */
 static long long s_luma_ms = 0;
@@ -68,7 +69,6 @@ static int clampi(int v)
     return v < 0 ? 0 : (v > 255 ? 255 : v);
 }
 
-/* v * a / 255，四舍五入，负数同样对称 */
 /* v * a / 255，四舍五入，负数同样对称。
  * 不用除法：ARM 上除法要几十个周期，而这里是每像素一次。
  * (t + 128) * 257 >> 16 对 0..65025 的 t 与 t/255 的四舍五入结果一致。 */
@@ -86,18 +86,33 @@ int ui_overlay_valid(void)
 void ui_overlay_invalidate(void)
 {
     s_dirty = 1;
+    s_version++;
+}
+
+unsigned long ui_overlay_version(void)
+{
+    return s_version;
+}
+
+int ui_overlay_get_nv12(unsigned char **nv12, unsigned char **alpha, int *w, int *h)
+{
+    if (!s_valid || s_y == NULL) return -1;
+    if (nv12 != NULL) *nv12 = s_y;      /* Y 平面在前、UV 交错在后，正好是 NV12 */
+    if (alpha != NULL) *alpha = s_a;
+    if (w != NULL) *w = s_w;
+    if (h != NULL) *h = s_h;
+    return 0;
 }
 
 void ui_overlay_release(void)
 {
-    free(s_y);
-    free(s_uv);
+    free(s_y);                           /* s_uv 紧跟在 s_y 后面，一起释放 */
     free(s_a);
-    free(s_row);
+    free(s_blk);
     s_y = NULL;
     s_uv = NULL;
     s_a = NULL;
-    s_row = NULL;
+    s_blk = NULL;
     s_w = 0;
     s_h = 0;
     s_valid = 0;
@@ -110,15 +125,17 @@ static int ensure_buffers(int w, int h)
 
     ui_overlay_release();
 
-    s_y = (unsigned char *) malloc((size_t) w * h);
-    s_uv = (unsigned char *) malloc((size_t) w * h / 2);
+    /* Y 和 UV 连在一块：这样缓存本身就是一张 NV12，可以直接丢给编码器
+     * 单独出一张「UI 叠在黑底上」的图（网页叠加用）。 */
+    s_y = (unsigned char *) malloc((size_t) w * h * 3 / 2);
     s_a = (unsigned char *) malloc((size_t) w * h);
-    s_row = (unsigned char *) malloc((size_t) h);
+    s_blk = (unsigned char *) malloc((size_t) (w >> 3) * h);
 
-    if (s_y == NULL || s_uv == NULL || s_a == NULL || s_row == NULL) {
+    if (s_y == NULL || s_a == NULL || s_blk == NULL) {
         ui_overlay_release();
         return -1;
     }
+    s_uv = s_y + (size_t) w * h;
     s_w = w;
     s_h = h;
     return 0;
@@ -152,22 +169,6 @@ struct ui_scan {
     long long t_chroma;         /* 其中色度那段 */
 };
 
-/* 写一个像素的亮度与 alpha（已乘 alpha） */
-static void put_luma(struct ui_scan *sc, const unsigned char *p, int i, int oy)
-{
-    const int r = p[sc->ir], g = p[1], b = p[sc->ib];
-    const int raw = p[3];
-    const int a = sc->bright ? ((r + g + b > UI_FALLBACK_THRESHOLD) ? 255 : 0) : raw;
-    int y = (77 * r + 150 * g + 29 * b) >> 8;
-
-    if (a < 255) y = scale255(y, a);
-    s_y[i] = (unsigned char) clampi(y);
-    s_a[i] = (unsigned char) a;
-    if (a) s_row[oy] = 1;
-    if (raw == 0) sc->n_zero++;
-    else if (raw == 0xff) sc->n_ff++;
-}
-
 /* 把 s_tile 里的 n 行转置进缓存：这 n 行对应输出的 x0 .. x0+n-1 列 */
 static void process_tile(struct ui_scan *sc)
 {
@@ -175,15 +176,33 @@ static void process_tile(struct ui_scan *sc)
     long long t1;
     const int n = sc->n;
     const int x0 = sc->x0;
+    const int bpl = sc->bpl;
+    const int ir = sc->ir, ib = sc->ib, bright = sc->bright;
+    unsigned int n_zero = 0, n_ff = 0;
     int oy, x, cy;
 
-    /* 亮度：输出行 oy 取输入列 479 - oy */
+    /*
+     * 亮度：输出行 oy 取输入列 479 - oy。
+     * 结构体字段和计数器都提到循环外：编译器没法证明写 s_y / s_a 不会改到 *sc，
+     * 不提的话每像素都要把字段重读一遍，计数器还带一个跨迭代的内存依赖。
+     */
     for (oy = 0; oy < UI_DST_H; oy++) {
         const unsigned char *base = s_tile + (size_t) (UI_SRC_W - 1 - oy) * 4;
         const int row = oy * UI_DST_W + x0;
 
         for (x = 0; x < n; x++) {
-            put_luma(sc, base + (size_t) x * sc->bpl, row + x, oy);
+            const unsigned char *p = base + (size_t) x * bpl;
+            const int r = p[ir], g = p[1], b = p[ib];
+            const int raw = p[3];
+            const int a = bright ? ((r + g + b > UI_FALLBACK_THRESHOLD) ? 255 : 0) : raw;
+            int y = (77 * r + 150 * g + 29 * b) >> 8;
+
+            if (a < 255) y = scale255(y, a);
+            s_y[row + x] = (unsigned char) clampi(y);
+            s_a[row + x] = (unsigned char) a;
+            if (a) s_blk[(row + x) >> 3] = 1;     /* w 是 8 的倍数，所以 i>>3 就是块号 */
+            if (raw == 0) n_zero++;
+            else if (raw == 0xff) n_ff++;
         }
     }
     sc->t_luma += now_ms() - t0;
@@ -200,11 +219,11 @@ static void process_tile(struct ui_scan *sc)
             int sr = 0, sg = 0, sb = 0, sa = 0, k;
 
             for (k = 0; k < 4; k++) {
-                const unsigned char *p = s_tile + (size_t) (x + (k & 1)) * sc->bpl +
+                const unsigned char *p = s_tile + (size_t) (x + (k & 1)) * bpl +
                                          (size_t) ((k & 2) ? sx0 - 1 : sx0) * 4;
-                sr += p[sc->ir];
+                sr += p[ir];
                 sg += p[1];
-                sb += p[sc->ib];
+                sb += p[ib];
                 sa += s_a[(oy0 + (k >> 1)) * UI_DST_W + ox + (k & 1)];
             }
             sr >>= 2;
@@ -218,6 +237,8 @@ static void process_tile(struct ui_scan *sc)
         }
     }
 
+    sc->n_zero += n_zero;
+    sc->n_ff += n_ff;
     sc->t_chroma += now_ms() - t1;
     sc->t_convert += now_ms() - t0;
 }
@@ -251,7 +272,7 @@ static int stream_once(int bright)
 {
     struct ui_scan sc;
 
-    memset(s_row, 0, (size_t) s_h);
+    memset(s_blk, 0, (size_t) (s_w >> 3) * s_h);
     sc.bpl = s_x11.bytes_per_line;
     sc.n = 0;
     sc.x0 = 0;
@@ -344,7 +365,8 @@ int ui_overlay_prepare(int min_interval_ms)
 void ui_overlay_blend_planar(unsigned char *y, unsigned char *cb, unsigned char *cr,
                              int w, int h)
 {
-    int x, yy, cx, cy;
+    const int bw = w >> 3;              /* 每行多少个 8 像素块 */
+    int x, yy, bx, cx, cy;
 
     if (!s_valid || y == NULL || cb == NULL || cr == NULL) return;
     if (s_w != w || s_h != h) return;
@@ -353,14 +375,19 @@ void ui_overlay_blend_planar(unsigned char *y, unsigned char *cb, unsigned char 
      * 色度一趟：每 2x2 一块，用块内平均 alpha，避免边缘偏色。
      * 单独扫而不是塞在亮度循环里：以前按 (x&1)&&(y&1) 触发，
      * 块的上两行要是没 UI（整行被 s_row 跳掉），那块的色度就永远不更新。
+     * 一个 2x2 色度块落在 cx/4 这个 8 像素块里，先按块掩码跳过大片空白。
      */
     for (cy = 0; cy < h / 2; cy++) {
-        if (!s_row[cy * 2] && !s_row[cy * 2 + 1]) continue;
+        const unsigned char *b0 = s_blk + (size_t) (cy * 2) * bw;
+        const unsigned char *b1 = s_blk + (size_t) (cy * 2 + 1) * bw;
+
         for (cx = 0; cx < w / 2; cx++) {
             const int i = (cy * 2) * w + cx * 2;
-            const int aa = (s_a[i] + s_a[i + 1] + s_a[i + w] + s_a[i + w + 1]) >> 2;
             const int ci = cy * (w / 2) + cx;
+            int aa;
 
+            if (!b0[cx >> 2] && !b1[cx >> 2]) continue;
+            aa = (s_a[i] + s_a[i + 1] + s_a[i + w] + s_a[i + w + 1]) >> 2;
             if (!aa) continue;
             /* 缓存里已经是 128 + (Cb_ui-128)*a/255，这里只加视频那一项的偏移 */
             cb[ci] = (unsigned char) clampi(s_uv[ci * 2 + 0] + scale255(cb[ci] - 128, 255 - aa));
@@ -368,16 +395,20 @@ void ui_overlay_blend_planar(unsigned char *y, unsigned char *cb, unsigned char 
         }
     }
 
-    /* 亮度一趟：逐像素，只碰有 alpha 的 */
+    /* 亮度一趟：只进有 UI 的 8 像素块，块内再逐像素跳掉全透明的 */
     for (yy = 0; yy < h; yy++) {
-        const int row = yy * w;
-        if (!s_row[yy]) continue;
+        const unsigned char *blk = s_blk + (size_t) yy * bw;
 
-        for (x = 0; x < w; x++) {
-            const int a = s_a[row + x];
-            if (!a) continue;
-            /* premultiplied over：UI 已含 alpha，视频乘 (255-a) */
-            y[row + x] = (unsigned char) clampi(s_y[row + x] + scale255(y[row + x], 255 - a));
+        for (bx = 0; bx < bw; bx++) {
+            const int row = yy * w + bx * 8;
+
+            if (!blk[bx]) continue;
+            for (x = 0; x < 8; x++) {
+                const int a = s_a[row + x];
+                if (!a) continue;
+                /* premultiplied over：UI 已含 alpha，视频乘 (255-a) */
+                y[row + x] = (unsigned char) clampi(s_y[row + x] + scale255(y[row + x], 255 - a));
+            }
         }
     }
 }

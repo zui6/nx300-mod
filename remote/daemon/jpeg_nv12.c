@@ -320,3 +320,81 @@ int jpeg_nv12_encode_ui(const unsigned char *nv12, int width, int height,
     ui_overlay_blend_planar(s_yp, s_cbp, s_crp, ow, oh);
     return encode_planes(ow, oh, quality, out, out_len);
 }
+
+/*
+ * 把一张 8 位灰度图编成 JPEG。invert 非 0 时先取反（255 - v）。
+ * 给 UI 层的 alpha 掩码用：网页要的是「把视频压暗多少」，也就是 255 - alpha。
+ */
+int jpeg_gray_encode(const unsigned char *gray, int width, int height, int quality,
+                     int invert, unsigned char **out, unsigned long *out_len)
+{
+    struct jpeg_compress_struct *cinfo = &s_cinfo;
+    JSAMPROW rowp[1];
+    unsigned char *row = NULL;
+    int y;
+
+    if (gray == NULL || out == NULL || out_len == NULL) return -1;
+
+    *out = NULL;
+    *out_len = 0;
+
+    if (s_out_cap == 0) {
+        s_out = (unsigned char *) malloc(65536);
+        if (s_out == NULL) return -1;
+        s_out_cap = 65536;
+    }
+
+    row = (unsigned char *) malloc((size_t) width);
+    if (row == NULL) return -1;
+
+    s_cinfo.err = jpeg_std_error(&s_jerr.pub);
+    s_jerr.pub.error_exit = nx_error_exit;
+    s_jerr.pub.output_message = nx_output_message;
+    jpeg_create_compress(&s_cinfo);
+    s_dst.pub.init_destination = nx_dst_init;
+    s_dst.pub.empty_output_buffer = nx_dst_empty;
+    s_dst.pub.term_destination = nx_dst_term;
+    s_cinfo.dest = &s_dst.pub;
+
+    if (setjmp(s_jerr.jb)) {
+        jpeg_abort_compress(&s_cinfo);
+        free(row);
+        return -1;
+    }
+
+    s_dst.len = 0;
+
+    cinfo->image_width = (JDIMENSION) width;
+    cinfo->image_height = (JDIMENSION) height;
+    cinfo->input_components = 1;
+    cinfo->in_color_space = JCS_GRAYSCALE;
+
+    jpeg_set_defaults(cinfo);
+    jpeg_set_quality(cinfo, quality, TRUE);
+    cinfo->dct_method = JDCT_IFAST;
+
+    jpeg_start_compress(cinfo, TRUE);
+
+    for (y = 0; y < height; y++) {
+        const unsigned char *src = gray + (size_t) y * width;
+
+        if (invert) {
+            int x;
+            for (x = 0; x < width; x++) row[x] = (unsigned char) (255 - src[x]);
+        } else {
+            memcpy(row, src, (size_t) width);
+        }
+        rowp[0] = row;
+        jpeg_write_scanlines(cinfo, rowp, 1);
+    }
+
+    jpeg_finish_compress(cinfo);
+
+    *out = s_out;
+    *out_len = s_dst.len;
+
+    jpeg_destroy_compress(cinfo);
+    free(row);
+
+    return (s_dst.len > 0) ? 0 : -1;
+}

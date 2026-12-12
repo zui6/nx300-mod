@@ -26,6 +26,14 @@ int ui_overlay_valid(void);
  * 注入按键 / 触摸之后调用。 */
 void ui_overlay_invalidate(void);
 
+/* UI 可能变了的次数（invalidate 时 +1）。网页轮询它决定要不要重取叠加图，
+ * 这样按键后的菜单能及时出现，又不用每帧重发一遍静态的 UI。 */
+unsigned long ui_overlay_version(void);
+
+/* 把缓存当成 NV12（Y 平面在前、UV 交错在后）和 alpha 交出去，给「UI 层单独出图」用。
+ * 缓存不可用时返回非 0。 */
+int ui_overlay_get_nv12(unsigned char **nv12, unsigned char **alpha, int *w, int *h);
+
 /* 按需刷新：无效、已过期、或距离上次刷新超过 min_interval_ms 时重新抓屏。
  * 返回 0 表示当前有一份可用缓存，非 0 表示没有。
  * 抓屏本身要几百毫秒，所以调用方应把它放在「这一帧本来就要多花时间」的位置。 */

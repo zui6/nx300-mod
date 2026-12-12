@@ -1,6 +1,7 @@
 #include "api_server.h"
 #include "command.h"
 #include "input.h"
+#include "jpeg_nv12.h"
 #include "lcd.h"
 #include "led.h"
 #include "liveview.h"
@@ -161,6 +162,58 @@ static int query_int(struct http_message *hm, const char *name, int defval)
     }
     return defval;
 }
+/*
+ * UI 层单独出图（网页叠加用）。UI 是静态的，不该每帧重发一遍——
+ * 带 UI 的帧 49 KB、纯视频 31 KB，帧率就是被这点字节数除下来的。
+ *   ui_ver   只回版本号（文本），网页轮询它，变了才重取下面两张
+ *   ui_rgb   预乘的 UI（叠在黑底上），JPEG
+ *   ui_mask  255 - alpha 的灰度图，JPEG
+ * 配合 CSS：mask 用 mix-blend-mode:multiply 把视频压暗，rgb 用 plus-lighter 叠上去，
+ * 结果和服务端合成逐像素一致。
+ */
+static void send_ui_version(struct mg_connection *nc)
+{
+    char body[32];
+    int n = snprintf(body, sizeof(body), "%lu", ui_overlay_version());
+
+    mg_printf(nc, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+                  "Cache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\n"
+                  "Content-Length: %d\r\n\r\n%s", n, body);
+}
+
+static void send_ui_overlay(struct mg_connection *nc, struct http_message *hm, int want_mask)
+{
+    unsigned char *nv12 = NULL, *alpha = NULL;
+    unsigned char *buf = NULL;
+    unsigned long len = 0;
+    int w = 0, h = 0, q, rc;
+
+    ui_overlay_prepare(query_int(hm, "ui_ms", 2000));
+    if (ui_overlay_get_nv12(&nv12, &alpha, &w, &h) != 0) {
+        mg_printf(nc, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n");
+        return;
+    }
+
+    q = query_int(hm, "q", 70);
+    if (q < 10) q = 10;
+    if (q > 95) q = 95;
+
+    if (want_mask) {
+        rc = jpeg_gray_encode(alpha, w, h, q, 1, &buf, &len);
+    } else {
+        rc = jpeg_nv12_encode(nv12, w, h, q, 1, 0, &buf, &len);
+    }
+    if (rc != 0 || buf == NULL) {
+        mg_printf(nc, "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n");
+        return;
+    }
+
+    mg_printf(nc, "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\n"
+                  "Cache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\n"
+                  "Content-Length: %d\r\n\r\n", (int) len);
+    mg_send(nc, buf, (int) len);
+}
+
 static void handle_liveview_api(struct mg_connection *nc,
                                 struct http_message *hm,
                                 struct mg_str *func)
@@ -193,6 +246,12 @@ static void handle_liveview_api(struct mg_connection *nc,
     } else if (mg_vcmp(func, "raw") == 0) {
         int scale = query_int(hm, "scale", 3);
         liveview_http_send_raw(nc, scale);
+    } else if (mg_vcmp(func, "ui_ver") == 0) {
+        send_ui_version(nc);
+    } else if (mg_vcmp(func, "ui_rgb") == 0) {
+        send_ui_overlay(nc, hm, 0);
+    } else if (mg_vcmp(func, "ui_mask") == 0) {
+        send_ui_overlay(nc, hm, 1);
     } else {
         /* 未知接口必须回包，否则客户端会一直等（mongoose 单线程，会拖死其它请求） */
         mg_printf(nc, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");

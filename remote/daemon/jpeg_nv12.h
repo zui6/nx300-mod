@@ -27,4 +27,11 @@ int jpeg_nv12_encode_ui(const unsigned char *nv12, int width, int height,
                         int quality, int expand_range,
                         unsigned char **out, unsigned long *out_len);
 
+/*
+ * 把一张 8 位灰度图编成 JPEG（invert 非 0 时取反），给 UI 层的 alpha 掩码用。
+ * 输出在内部缓冲里，调用者不要 free。
+ */
+int jpeg_gray_encode(const unsigned char *gray, int width, int height, int quality,
+                     int invert, unsigned char **out, unsigned long *out_len);
+
 #endif

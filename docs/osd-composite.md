@@ -1,4 +1,4 @@
-# OSD 走 JPEG：服务端合成方案
+# 取景里的相机 UI：单独出图 + 浏览器合成
 
 ## 问题
 
@@ -11,7 +11,57 @@
 
 原版 nx300m-mod 的做法是 `overlay=0`：**服务端把 X11 UI 层合成进视频帧，再出一次 JPEG**，一路流里画面和菜单同帧。
 
-## 方案
+## 现行方案：视频流不带 UI，UI 单独出图，浏览器合成
+
+实测把瓶颈钉死了：**不是 CPU，是每帧响应的字节数**。相机网络栈在单核被 di-camera-app 抢占下只有
+500~700 KB/s（loopback 传 576 KB 要 1.23 s）；daemon 自己记账，带 UI 的整帧请求 45~50 ms、纯视频 35 ms，
+只差 12 ms，可帧间隔差了 45 ms —— 差在传输。带 UI 的帧 49.5 KB、纯视频 31 KB，于是 9.7 fps 对 16.7 fps。
+降 JPEG 质量方向对但不成比例（q=50 实测帧 36 KB → 11.4 fps）。
+
+所以改成：**视频走纯视频流，UI 作为两张叠加图单独发，只在 UI 变了时才重取**，浏览器用 CSS 混合模式合成。
+
+daemon 侧（`:8082`）新增三个接口：
+
+| 接口 | 内容 |
+|---|---|
+| `/api/v1/liveview/ui_ver` | 纯文本版本号（`ui_overlay_version()`，`invalidate()` 时 +1） |
+| `/api/v1/liveview/ui_rgb` | 预乘 UI 叠在黑底上的 JPEG |
+| `/api/v1/liveview/ui_mask` | `255 - alpha` 的灰度 JPEG（`jpeg_gray_encode(..., invert=1)`） |
+
+两张图都带 `ui_ms`（多久允许重抓一次屏）和 `q`（10~95，默认 70）。为了能直接出「UI 叠黑底」这张图，
+`ui_overlay.c` 的缓存改成 **Y 和 UV 连在一块**——它本身就是一张 NV12，交给 `jpeg_nv12_encode()` 就行；
+`ui_overlay_get_nv12()` 把这张 NV12 和 alpha 一起交出去。
+
+浏览器侧（`webroot/js/viewfinder.js` 的 `startUiOverlay()`）：
+
+```css
+mask  mix-blend-mode: multiply      /* 视频按 (1-alpha) 压暗 */
+rgb   mix-blend-mode: plus-lighter  /* 再把预乘 UI 加上去 */
+```
+
+`out = ui + video*(255-a)/255`，和服务端合成逐像素一致；`plus-lighter` 不支持时退回 `screen`（中间调偏亮一点）。
+容器加 `isolation:isolate`，保证混合的底是画面而不是页面背景。
+
+刷新时机（UI 是静态的，不该每帧重发）：
+
+- **探活**：先 `GET ui_ver`，通了才启用；不通就什么都不改，OSD 轮询照旧扛 UI
+- **版本**：每 500 ms 轮询 `ui_ver`，变了就重取两张
+- **输入**：按键 / 触摸走的是 `:80` 的 daemon，`:8082` 看不到，所以页面自己盯着
+  `/api/v1/input/inject?...` 请求（`inject_keep_alive` 不算，那是 25 s 心跳），最后一次输入后 300 ms 强制重取
+- **兜底**：每 2 s 重取一次，相机自己变的读数（直方图、曝光）才跟得上
+
+两张图**必须来自同一次抓屏**，否则压暗和叠加对不上：`ui_rgb` 带 `ui_ms`（输入后 0、兜底 2000）负责触发抓屏，
+`ui_mask` 紧跟着带一个很大的 `ui_ms`，只会复用同一份缓存。两张都先取成 blob、到齐了再一起换 `src`，
+避免 rgb 先到时出现一帧「UI 叠在没压暗的视频上」。
+
+实测（NX300 1.45，2026-12-12）：`:8081` 纯视频 `scale=1` **17~22 fps**（叠加流量同时在跑：每 2 s 一对
+62 KB 的图 + 每 500 ms 一次版本号），对照带 UI 的合成流 9.7 fps。抓屏本身约 150 ms（其中转置 108 ms），
+所以 UI 变化最快仍是 3~4 fps，菜单按键后约 0.3 s 跟上。
+
+## 旧方案：服务端合成（`:8083`）
+
+网页已经不用这条流了（每帧多 18 KB，帧率就是被这点字节数除下来的），但 daemon 和 `mjpeg_proxy-ui` 都还留着，
+需要一路「画面和菜单同帧」的流时可以直接用。
 
 daemon 侧合成（`remote/daemon/ui_overlay.c` + `jpeg_nv12.c` + `liveview.c`）：
 
@@ -72,7 +122,7 @@ daemon 侧常驻约 **1.7 MB**、峰值约 **1.9 MB**（旧实现：帧副本 + 
 - 同时只允许 **1 个观看端**
 - 上机前确认空闲内存，全程有人盯着
 
-## 实测数据（NX300 1.45，2026-12-12）
+## 实测数据：服务端合成流 `:8083`（NX300 1.45，2026-12-12）
 
 | 步骤 | 耗时 |
 |---|---|
@@ -96,16 +146,18 @@ daemon 侧常驻约 **1.7 MB**、峰值约 **1.9 MB**（旧实现：帧副本 + 
    ```
    脚本内容等价于：
    ```sh
-   cd /mnt/mmc/nx-t-ui2 && DISPLAY=:0 NX_HTTP_PORT=8082 setsid nohup ./nx-daemon-ui-c > /tmp/nx-daemon-ui.log 2>&1 &
-   cd /mnt/mmc/nx-t-ui  && setsid nohup ./mjpeg_proxy-ui 8083 1 70 0 8082 1 1000 > /tmp/mjpeg_proxy_ui.log 2>&1 &
+   cd /mnt/mmc/nx-t-ui2 && DISPLAY=:0 NX_HTTP_PORT=8082 setsid nohup ./nx-daemon-ui > /tmp/nx-daemon-ui.log 2>&1 &
    ```
    实例不是 autoexec 启动的，**相机重启后要手动再跑一次**；没跑时网页自动退回 `:8081` + OSD 轮询，功能不受影响。
-   想开机自启的话，可以把这两行挂到 `/mnt/mmc/nx300m-mod/mfw-service-entry.sh`（autoexec.sh 会调它）——但那会改启动链，要先确认。
-4. 单帧验证：`curl -s -o /tmp/ui.jpg "http://127.0.0.1:8082/api/v1/liveview/uijpeg?q=70&scale=1&refresh=1"`，确认 OSD 在画面上、位置和颜色正确
-5. 浏览器打开 `http://<相机IP>:8083/`，确认是带菜单的连续画面
+   想开机自启的话，可以把这一行挂到 `/mnt/mmc/nx300m-mod/mfw-service-entry.sh`（autoexec.sh 会调它）——但那会改启动链，要先确认。
+4. 单帧验证：`curl -s -o /tmp/ui.jpg "http://127.0.0.1:8082/api/v1/liveview/uijpeg?q=70&scale=1&refresh=1"`，确认 OSD 在画面上、位置和颜色正确；
+   再取 `ui_rgb` / `ui_mask` 两张图，确认前者是黑底 UI、后者 UI 处为黑、视频处为白
+5. 浏览器打开 `http://<相机IP>:8781/`，确认取景画面上叠着相机 UI；点一下画面里的 MENU，确认菜单约 0.3 s 后出现
 6. 网页侧（`webroot/js/`，从相机拉下来改的）：
-   - `viewfinder.js` 的 `addMjpegView()` 优先连 `:8083`；流加载成功就 `osd.stop()` + `osd.clear()`，
-     `:8083` 没起（实验实例不是 autoexec 启动的）就退回 `:8081` 纯视频，并 `restartScreen()` 按用户设置恢复 OSD 轮询
+   - `viewfinder.js` 的 `addMjpegView()` 取景 `<img>` 固定连 `:8081` 纯视频流，其上叠两张 `<img>`（mask 用 multiply、
+     rgb 用 plus-lighter）；`startUiOverlay()` 探活 `ui_ver` 成功就 `osd.stop()` + `osd.clear()`，
+     之后按「版本轮询 / 输入后 300 ms / 2 s 兜底」重取叠加图；`:8082` 没起（实验实例不是 autoexec 启动的）
+     就什么都不改，OSD 轮询照旧扛 UI
    - `osd.js` 的 `start()` 在 `streamHasUi` 时直接返回，不再轮询；新增 `clear()` 把画布清成全透明
    - **画布不能隐藏**：点按对焦 / 双击拍照都挂在 OSD 画布上，所以只清空、不 `hide()`
    - 部署顺序：FTP 传到 `.new` → 校验 md5 → `rm` 旧文件 → `cp` 新文件 → `sync` → 再 `cp` 到
@@ -145,10 +197,13 @@ libjpeg 写文件头（SOI）时是**先往 `next_output_byte` 写字节、写�
 
 ## 回滚
 
-停掉 8082 / 8083 两个实验进程，网页 UI 指回 `:8081` 即可。生产 daemon 与现有代理都没被改动。
+停掉 8082 实验进程即可：网页探活 `ui_ver` 失败，取景退回 `:8081` 纯视频 + OSD 轮询。生产 daemon 与现有代理都没被改动。
 
 ## 已知限制
 
-- 抓屏成本决定 OSD 刷新率：`ui_ms` 最小 150 ms；抓屏 + 转换 150–260 ms，所以 UI 变化最快也就 3–4 fps
+- 抓屏成本决定 UI 刷新率：`ui_ms` 最小 150 ms；抓屏 + 转换 150–260 ms，所以 UI 变化最快也就 3–4 fps
+  （现行方案里表现为：按键后约 0.3 s 菜单才出现，相机自己变的读数最慢 2 s 跟上）
+- 叠加图是有损 JPEG：`ui_mask` 的边缘会有振铃，UI 边缘压暗得比原机略轻；两张图 q=80 时合计 62 KB
 - UI 判定依赖 X11 层的 alpha；alpha 不可用时退化为亮度阈值，偏暗的 UI 元素会丢
+- `plus-lighter` 需要较新的浏览器（Chrome 113+ / Safari 16+ / Firefox 123+），更老的引擎退回 `screen`，中间调偏亮
 - 合成是 CPU 软编（libjpeg-turbo NEON），单帧 800×480 约 47–61 ms；不做硬件 JPEG（`/dev/d4_jpeg` 与拍照争用、BMA 分配未知）

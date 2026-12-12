@@ -266,71 +266,207 @@ ViewFinder.prototype.addLiveViewCanvas = function (canvas) {
    The camera already runs its own MJPEG proxy on :8081 streaming the native
    LCD buffer, so show that instead.
 
-   scale=2 keeps the stream light enough for the single-core camera; both
-   layers are 5:3, so width:100%/height:auto resolves to the same box and the touch
-   mapping (scale = 800 / container width) still matches what the user sees.
+   The camera UI is NOT in that stream. Compositing it in on the camera (:8083)
+   costs 18 KB more per frame, and the camera network stack only pushes
+   500~700 KB/s while di-camera-app owns the single core — measured 9.7 fps with
+   UI versus 17 fps without, and the whole difference is response bytes.
 
-   The style block pins the layering: the image stays in flow so it defines the
-   container height, and the OSD overlay is forced above it. Scoped under
-   .viewfinder and only touching these two classes. */
+   So the picture stays a plain video stream and the UI rides on top as two
+   separate images that are only refetched when the UI changes:
+       mask (255-alpha)  mix-blend-mode:multiply      darkens video by (1-alpha)
+       rgb  (premultiplied UI on black)  plus-lighter  adds the UI back
+   out = ui + video*(255-a)/255, the same per-pixel result as compositing on the
+   camera, but video frames no longer carry the UI.
+
+   The style block pins the layering: the video image stays in flow so it defines
+   the container height, the two UI images sit above it, and the OSD canvas stays
+   on top for touch. Scoped under .viewfinder. */
 ViewFinder.prototype.addMjpegView = function () {
     if (this.mjpegImg) return true;
     if (!this.controller.capabilities || this.controller.capabilities.sensor_liveview !== false) return false;
+
+    var self = this;
+    var host = document.location.hostname;
+    var urlPlain = 'http://' + host + ':8081/?scale=1';
+    var urlOverlay = 'http://' + host + ':8082/api/v1/liveview/';
+    /* plus-lighter is the exact additive blend; older engines fall back to
+       screen, which is slightly brighter over mid-tones but still readable. */
+    var addBlend = (window.CSS && CSS.supports &&
+                    CSS.supports('mix-blend-mode', 'plus-lighter')) ? 'plus-lighter' : 'screen';
+
     if (!$('#nx300-mjpeg-style').length) {
         $('<style id="nx300-mjpeg-style"></style>').text(
+            /* isolation keeps the blends against the picture, not the page behind it */
+            '.viewfinder{isolation:isolate}' +
             '.viewfinder .nx300-mjpeg{position:relative;z-index:1;display:block;' +
             'width:100%;height:auto;pointer-events:none}' +
+            '.viewfinder .nx300-ui{position:absolute;z-index:2;top:0;left:0;' +
+            'width:100%;height:auto;pointer-events:none;display:none}' +
+            '.viewfinder .nx300-ui-mask{mix-blend-mode:multiply}' +
+            '.viewfinder .nx300-ui-rgb{mix-blend-mode:' + addBlend + '}' +
             /* mix-blend-mode:screen makes black contribute nothing, so the OSD
                canvas stops painting an opaque black sheet over the picture
                while its white text and icons still show. This works whether the
                camera sends transparent or opaque-black background pixels. */
-            '.viewfinder .osd{position:absolute;z-index:2;top:0;left:0;' +
+            '.viewfinder .osd{position:absolute;z-index:3;top:0;left:0;' +
             'width:100%;height:auto;mix-blend-mode:screen}'
         ).appendTo('head');
     }
+
     /* Never hide the element: hiding it makes the viewfinder flash between the
-       bare background and the picture. Just reconnect if the stream drops.
-
-       :8083 streams the picture with the camera UI already composited in by the
-       daemon, so the OSD polling can stop entirely — that polling is the
-       expensive part. That instance is not started by autoexec, so when it is
-       not up fall back to the plain :8081 stream and let the OSD polling carry
-       the UI again. */
-    var self = this;
-    var host = document.location.hostname;
-    var urlUi = 'http://' + host + ':8083/?scale=1';
-    var urlPlain = 'http://' + host + ':8081/?scale=1';
-    var mode = 'ui';
-
+       bare background and the picture. Just reconnect if the stream drops. */
     this.mjpegImg = $('<img alt="" />')
         .addClass('nx300-mjpeg')
-        .on('load', function () {
-            if (mode === 'ui' && !self.controller.osd.streamHasUi) {
-                /* UI 已经在流里：停掉 OSD 轮询，画布只留接触摸 */
-                self.controller.osd.streamHasUi = true;
-                self.controller.osd.stop();
-                self.controller.osd.clear();
-            }
-        })
         .on('error', function () {
             var el = this;
             setTimeout(function () {
-                if (mode === 'ui') {
-                    mode = 'plain';
-                    self.controller.osd.streamHasUi = false;
-                    el.src = urlPlain;
-                    self.controller.restartScreen(); /* 按用户设置恢复 OSD 轮询 */
-                } else {
-                    el.src = urlPlain;
-                }
+                el.src = urlPlain;
             }, 800);
         })
-        .attr('src', urlUi);
+        .attr('src', urlPlain);
     this.canvasContainer.append(this.mjpegImg);
+
+    /* Both start hidden: showing rgb before its mask lands would flash the UI
+       over un-darkened video for a frame. */
+    this.uiMask = $('<img alt="" />').addClass('nx300-ui nx300-ui-mask');
+    this.uiRgb = $('<img alt="" />').addClass('nx300-ui nx300-ui-rgb');
+    this.canvasContainer.append(this.uiMask, this.uiRgb);
+
+    this.startUiOverlay(urlOverlay);
     return true;
 }
 
+/* UI overlay images, fetched only when the UI may have changed:
+   - probe   /ui_ver answers before anything is enabled; if the UI daemon (:8082)
+             is not up, nothing changes and the OSD polling keeps carrying the UI
+   - version polled every 500 ms; a bump means "UI changed, refetch now"
+   - input   keys and touches go to the :80 daemon, which :8082 cannot see, so
+             the page watches those requests itself and refetches 300 ms later
+             (long enough for the camera to finish redrawing)
+   - fallback every 2 s, for UI the camera changes on its own (histogram,
+             exposure readouts) */
+ViewFinder.prototype.startUiOverlay = function (base) {
+    var self = this;
+    var host = document.location.hostname;
+    var ns = '.nx300ui' + (ViewFinder.uiSeq = (ViewFinder.uiSeq || 0) + 1);
+    var lastVersion = null;
+    var pollTimer = null;
+    var periodicTimer = null;
+    var inputTimer = null;
+    var busy = false;
+
+    function getBlob(url, cb) {
+        var xhr = new XMLHttpRequest();
+        xhr.open('GET', url, true);
+        xhr.responseType = 'blob';
+        xhr.onload = function () {
+            cb(xhr.status === 200 ? xhr.response : null);
+        };
+        xhr.onerror = function () { cb(null); };
+        xhr.send();
+    }
+
+    function loadPair(force, done) {
+        if (busy) {
+            if (done) done();
+            return;
+        }
+        busy = true;
+        function finish() {
+            busy = false;
+            if (done) done();
+        }
+        /* rgb first: it is the one that may trigger a screen grab. mask follows
+           with a huge ui_ms so it reuses that same grab — the two must come from
+           one capture or the darkening and the UI would not line up. */
+        var stamp = Date.now();
+        getBlob(base + 'ui_rgb?q=80&ui_ms=' + (force ? 0 : 2000) + '&t=' + stamp, function (rgb) {
+            if (!rgb) {
+                finish();
+                return;
+            }
+            getBlob(base + 'ui_mask?q=80&ui_ms=600000&t=' + stamp, function (mask) {
+                if (mask) {
+                    /* Swapping both sources in one tick keeps them in the same frame. */
+                    var a = URL.createObjectURL(rgb);
+                    var b = URL.createObjectURL(mask);
+                    self.uiRgb.attr('src', a).show();
+                    self.uiMask.attr('src', b).show();
+                    setTimeout(function () {
+                        URL.revokeObjectURL(a);
+                        URL.revokeObjectURL(b);
+                    }, 1000);
+                }
+                finish();
+            });
+        });
+    }
+
+    function poll() {
+        pollTimer = setTimeout(function () {
+            $.ajax({
+                url: base + 'ui_ver?t=' + Date.now(),
+                dataType: 'text',
+                timeout: 2000,
+                success: function (text) {
+                    var v = parseInt(text, 10);
+                    if (!isNaN(v)) {
+                        if (lastVersion !== null && v !== lastVersion) {
+                            loadPair(true);
+                        }
+                        lastVersion = v;
+                    }
+                    poll();
+                },
+                error: function () { poll(); }
+            });
+        }, 500);
+    }
+
+    $(document).on('ajaxSend' + ns, function (e, xhr, settings) {
+        var url = settings && settings.url;
+        /* the trailing '?' leaves inject_keep_alive out: it is a 25 s heartbeat */
+        if (!url || url.indexOf(host + '/api/v1/input/inject?') < 0) return;
+        if (inputTimer) clearTimeout(inputTimer);
+        inputTimer = setTimeout(function () {
+            inputTimer = null;
+            loadPair(true);
+        }, 300);
+    });
+
+    this.stopUiOverlay = function () {
+        if (pollTimer) clearTimeout(pollTimer);
+        if (periodicTimer) clearInterval(periodicTimer);
+        if (inputTimer) clearTimeout(inputTimer);
+        pollTimer = periodicTimer = inputTimer = null;
+        $(document).off('ajaxSend' + ns);
+    };
+
+    $.ajax({
+        url: base + 'ui_ver?t=' + Date.now(),
+        dataType: 'text',
+        timeout: 3000,
+        success: function (text) {
+            var v = parseInt(text, 10);
+            if (isNaN(v)) return;   /* not the UI daemon: leave the OSD polling alone */
+            lastVersion = v;
+            /* The UI now comes from the overlay images, so stop the OSD polling —
+               that polling is the expensive part. The canvas stays for touch. */
+            self.controller.osd.streamHasUi = true;
+            self.controller.osd.stop();
+            self.controller.osd.clear();
+            loadPair(true, function () {
+                periodicTimer = setInterval(function () { loadPair(false); }, 2000);
+                poll();
+            });
+        }
+    });
+}
+
 ViewFinder.prototype.destroy = function () {
+    if (this.stopUiOverlay) {
+        this.stopUiOverlay();
+    }
     this.screenSelect.selectpicker('destroy');
     this.shutterSelect.selectpicker('destroy');
     this.quickSelect.selectpicker('destroy');
