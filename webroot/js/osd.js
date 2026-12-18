@@ -61,6 +61,11 @@ Osd.prototype.onMouseDown = function () {
         self.mouseDowned = true;
         self.controller.mouseInput.onMouseMove(x, y);
         self.controller.mouseInput.onMouseDown();
+        // 点击对焦后软件对焦框短暂变绿，模拟对焦反馈
+        if (self.controller.viewFinder &&
+            self.controller.viewFinder.flashAfFocus) {
+            self.controller.viewFinder.flashAfFocus();
+        }
     }
     this.target.on('mousedown', function (ev) {
         mouseDown(ev, $(this), true);

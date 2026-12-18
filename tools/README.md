@@ -10,6 +10,7 @@
 | `ssh.py` | 构建机 SSH：`python ssh.py "cmd"` 或 `-f script.sh`（复杂命令必须写成脚本文件，PowerShell 会吞 `$`、`()`） |
 | `push.py` / `pull.py` | 构建机 SFTP 上传 / 下载 |
 | `osd_cost.py` | 测量 8781 OSD 轮询对相机 CPU 的影响：`python osd_cost.py 10 15` |
+| `lut_acceptance.py` | LUT 移植剩余验收项：`status` / `stability` / `focus` / `raw` / `all`，默认只读，注入按键或拍照需加 `--allow-writes`（详见脚本头部） |
 | `box/nxbuild.sh` | 构建机上的 NX300 ABI 构建配方（`-nostdlib` + 自写 `crt0_arm.S` + 直链相机 `libc-2.13.so`）；`--smoke` 用 `qemu-arm -L sysroot` 预跑，`--shared` 编注入用 `.so` |
 
 ## 环境

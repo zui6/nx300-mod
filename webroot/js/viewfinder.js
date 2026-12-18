@@ -309,7 +309,10 @@ ViewFinder.prototype.addMjpegView = function () {
                canvas stops painting an opaque black sheet over the picture
                while its white text and icons still show. This works whether the
                camera sends transparent or opaque-black background pixels. */
-            '.viewfinder .osd{position:absolute;z-index:3;top:0;left:0;' +
+            /* software AF box: above the UI layers, below the OSD touch canvas */
+            '.viewfinder .nx300-af{position:absolute;z-index:3;top:0;left:0;' +
+            'width:100%;height:auto;pointer-events:none}' +
+            '.viewfinder .osd{position:absolute;z-index:4;top:0;left:0;' +
             'width:100%;height:auto;mix-blend-mode:screen}'
         ).appendTo('head');
     }
@@ -337,9 +340,151 @@ ViewFinder.prototype.addMjpegView = function () {
     this.uiRgb = $('<img alt="" />').addClass('nx300-ui nx300-ui-rgb');
     this.canvasContainer.append(this.uiMask, this.uiRgb);
 
+    /* Software AF box: the camera draws its focus frame in the display
+       controller, so it never reaches any readable buffer. The AF point is
+       at 0x4df694/0x4df698 (exposed as af_x/af_y by /api/v1/params). */
+    this.afCanvas = $('<canvas width="800" height="480"></canvas>')
+        .addClass('nx300-af');
+    this.afCtx = this.afCanvas[0].getContext('2d');
+    this.canvasContainer.append(this.afCanvas);
+    this.startAfOverlay();
+
     this.startUiOverlay(urlOverlay);
     return true;
 }
+
+/* Software AF box, drawn in 800x480 preview coordinates.
+   nx300_view.py calibrated the AF-space to preview mapping on hardware:
+       AF_x = 0.9092 * canvas_x - 9.9
+       AF_y = 0.9487 * canvas_y - 36.3
+   Only "Select AF" (af_area 0) or "AF point" (touch_af 2) have a fixed box;
+   face detection / tracking AF draw moving boxes, so skip those.
+   The box matches nx300_view.py: 56x42, four corner brackets + centre cross,
+   white with a dark outline, green for ~1.2 s after a focus click. */
+ViewFinder.prototype.startAfOverlay = function () {
+    var self = this;
+    var AF_BOX_W = 56, AF_BOX_H = 42;
+    var AF_POLL_MS = 200;
+    var destroyed = false;
+    var timer = null;
+    var focusUntil = 0;
+    var focusTimer = null;
+    var lastParams = null;
+
+    function afToCanvasX(ax) { return (ax + 9.9) / 0.9092; }
+    function afToCanvasY(ay) { return (ay + 36.3) / 0.9487; }
+
+    function clearBox() {
+        self.afCtx.clearRect(0, 0, 800, 480);
+    }
+
+    function drawBox(params) {
+        clearBox();
+        if (!params) return;
+        if (params.af_area !== 0 && params.touch_af !== 2) return;
+        var ax = params.af_x, ay = params.af_y;
+        if (typeof ax !== 'number' || typeof ay !== 'number') return;
+        if (ax < 0 || ay < 0) return;
+        var cx = afToCanvasX(ax);
+        var cy = afToCanvasY(ay);
+        if (cx < 0 || cx > 800 || cy < 0 || cy > 480) return;
+
+        var ctx = self.afCtx;
+        var w = AF_BOX_W / 2, h = AF_BOX_H / 2;
+        var color = (Date.now() < focusUntil) ? '#00E676' : '#FFFFFF';
+        var corners = [[-1, -1], [1, -1], [-1, 1], [1, 1]];
+        var layers = [['#000000', 3], [color, 1]];
+        var i, j, sx, sy, x0, y0;
+        ctx.lineCap = 'butt';
+        for (j = 0; j < layers.length; j++) {
+            ctx.strokeStyle = layers[j][0];
+            ctx.lineWidth = layers[j][1];
+            ctx.beginPath();
+            for (i = 0; i < corners.length; i++) {
+                sx = corners[i][0];
+                sy = corners[i][1];
+                x0 = cx + sx * w;
+                y0 = cy + sy * h;
+                ctx.moveTo(x0, y0);
+                ctx.lineTo(x0 - sx * 14, y0);
+                ctx.moveTo(x0, y0);
+                ctx.lineTo(x0, y0 - sy * 11);
+            }
+            ctx.moveTo(cx - 4, cy);
+            ctx.lineTo(cx + 4, cy);
+            ctx.moveTo(cx, cy - 3);
+            ctx.lineTo(cx, cy + 3);
+            ctx.stroke();
+        }
+    }
+
+    function schedule(delay) {
+        if (destroyed) return;
+        timer = setTimeout(poll, delay);
+    }
+
+    function viewfinderVisible() {
+        var controller = self.controller;
+        if (!controller || controller.destroyed) return false;
+        if (!self.canvasContainer || !self.canvasContainer[0] ||
+            !document.body.contains(self.canvasContainer[0])) return false;
+        if (document.hidden) return false;
+        if (self.panel && self.panel.isCollapsed && self.panel.isCollapsed()) return false;
+        if (typeof app !== 'undefined' && app.getActiveTab) {
+            var tab = app.getActiveTab();
+            if (tab && tab != '#controller') return false;
+        }
+        return true;
+    }
+
+    function poll() {
+        timer = null;
+        if (destroyed) return;
+        if (!viewfinderVisible()) {
+            clearBox();
+            schedule(AF_POLL_MS);
+            return;
+        }
+        $.ajax({
+            url: self.controller.createUrl('/api/v1/params'),
+            dataType: 'json',
+            timeout: 1500,
+            success: function (data) {
+                if (destroyed) return;
+                lastParams = data;
+                drawBox(data);
+                schedule(AF_POLL_MS);
+            },
+            error: function () {
+                if (destroyed) return;
+                lastParams = null;
+                clearBox();
+                schedule(AF_POLL_MS);
+            }
+        });
+    }
+
+    this.flashAfFocus = function () {
+        focusUntil = Date.now() + 1200;
+        if (lastParams) drawBox(lastParams);
+        if (focusTimer) clearTimeout(focusTimer);
+        focusTimer = setTimeout(function () {
+            focusTimer = null;
+            focusUntil = 0;
+            if (!destroyed && lastParams) drawBox(lastParams);
+        }, 1200);
+    };
+
+    this.stopAfOverlay = function () {
+        destroyed = true;
+        if (timer) clearTimeout(timer);
+        if (focusTimer) clearTimeout(focusTimer);
+        timer = focusTimer = null;
+        clearBox();
+    };
+
+    poll();
+};
 
 /* UI overlay images, fetched only when the UI may have changed:
    - probe   /ui_ver answers before anything is enabled; if the UI daemon (:8082)
@@ -516,6 +661,9 @@ ViewFinder.prototype.startUiOverlay = function (base) {
 }
 
 ViewFinder.prototype.destroy = function () {
+    if (this.stopAfOverlay) {
+        this.stopAfOverlay();
+    }
     if (this.stopUiOverlay) {
         this.stopUiOverlay();
     }

@@ -9,6 +9,12 @@
  *   0x4df5e4  u32  Av x16
  *   0x5c3890  u32  ISO           (800, 3200 ...)
  *   0x5c3894  u32  ISO 上限
+ *   0x4df694  i32  AF 点 x（AF 空间）
+ *   0x4df698  i32  AF 点 y（AF 空间）
+ *
+ * AF 坐标换算到 800x480 预览空间（nx300_view.py 实机标定）：
+ *   AF_x = 0.9092 * canvas_x - 9.9
+ *   AF_y = 0.9487 * canvas_y - 36.3
  *
  * 只读，不 attach，目标进程完全不受影响。
  */
@@ -108,8 +114,8 @@ int params_read(struct cam_params *p)
 
     if (p == NULL) return -1;
     memset(p, 0, sizeof(*p));
-    /* 对焦框拿不到（见 docs/nx300-params-reverse-engineering.md：由显示控制器硬件画），
-     * 固定报不可用，避免客户端把 0,0 当成真实坐标。 */
+    /* 对焦框本身由显示控制器硬件画，拿不到像素；但 AF 点坐标可读。
+     * 读取失败或超出合理范围时保持 -1，避免客户端把 0,0 当成真实坐标。 */
     p->af_x = -1;
     p->af_y = -1;
 
@@ -136,6 +142,19 @@ int params_read(struct cam_params *p)
         p->touch_af = (read_mem(pid, 0x4df690UL, &v, sizeof(v)) == (int) sizeof(v)) ? (int) v : -1;
         p->quality  = (read_mem(pid, 0x4df640UL, &v, sizeof(v)) == (int) sizeof(v)) ? (int) v : -1;
         p->pw       = (read_mem(pid, 0x4df674UL, &v, sizeof(v)) == (int) sizeof(v)) ? (int) v : -1;
+        {
+            int afx = -1, afy = -1;
+            if (read_mem(pid, 0x4df694UL, &v, sizeof(v)) == (int) sizeof(v)) afx = (int) v;
+            if (read_mem(pid, 0x4df698UL, &v, sizeof(v)) == (int) sizeof(v)) afy = (int) v;
+            /* 反推 800x480 预览空间的有效范围：
+             *   canvas_x = (af_x + 9.9) / 0.9092  -> af_x ∈ [-9, 717]
+             *   canvas_y = (af_y + 36.3) / 0.9487 -> af_y ∈ [-36, 419]
+             * 越界说明结构错位/读到垃圾，宁可报不可用。 */
+            if (afx >= -9 && afx <= 717 && afy >= -36 && afy <= 419) {
+                p->af_x = afx;
+                p->af_y = afy;
+            }
+        }
     }
     p->iso  = (int) (isob[0x10] | (isob[0x11] << 8) | (isob[0x12] << 16) | (isob[0x13] << 24));
     p->iso_max = (int) (isob[0x14] | (isob[0x15] << 8) | (isob[0x16] << 16) | (isob[0x17] << 24));

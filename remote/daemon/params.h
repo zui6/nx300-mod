@@ -19,9 +19,11 @@ struct cam_params {
     unsigned int aperture10;
     unsigned int tv16;
     unsigned int av16;
-    /* 对焦框坐标。文档已定论：对焦框由显示控制器硬件直接画，
-     * 不在任何可读缓冲里，LCD 寄存器也不跟随 AF 点变化 —— 恒为 -1（不可用）。
-     * 保留字段是为了让 /api/v1/params 的 JSON 结构稳定。 */
+    /* AF 点坐标（AF 空间，读自 0x4df694/0x4df698）。对焦框本身由显示控制器
+     * 硬件直接画，拿不到像素，客户端用这两个坐标自己画框：
+     *   canvas_x = (af_x + 9.9) / 0.9092
+     *   canvas_y = (af_y + 36.3) / 0.9487
+     * 读取失败或超出 800x480 合理范围时为 -1（不可用）。 */
     int af_x;
     int af_y;
 };

@@ -220,3 +220,17 @@ libjpeg 写文件头（SOI）时是**先往 `next_output_byte` 写字节、写�
 - UI 判定依赖 X11 层的 alpha；alpha 不可用时退化为亮度阈值，偏暗的 UI 元素会丢
 - `plus-lighter` 需要较新的浏览器（Chrome 113+ / Safari 16+ / Firefox 123+），更老的引擎退回 `screen`，中间调偏亮
 - 合成是 CPU 软编（libjpeg-turbo NEON），单帧 800×480 约 47–61 ms；不做硬件 JPEG（`/dev/d4_jpeg` 与拍照争用、BMA 分配未知）
+
+## 待上机验证的增量原型（2026-12-18）
+
+相机离线时先把两条“去掉 GetImage 整屏扫描”的路子做成了本地代码，**都还没上机、没接入生产 daemon**：
+
+- **直接 mmap UI 帧缓冲 + 分块哈希**（`remote/daemon/ui_fb.c` / `ui_fb.h` / `ui_fb_test.c`）
+  - 从 `/dev/mem` 只读映射 LCD 寄存器页（`0x500b0000`，0x1000），读 `0x500b0920` 的窗口基址与 `0x928/0x92c` 的尺寸，严格校验（页对齐、合理范围、不与寄存器页重叠）后再 `PROT_READ` 映射 480×800×4 的 UI 窗口
+  - 80×40 像素一块，共 120 块，FNV-1a 32 位哈希，只报告变化块；不复制整屏、不常驻像素缓存
+  - 上机先跑独立探针 `ui_fb_test`（15 s 超时、只读），确认寄存器编码与变化块检测后再考虑接进 `ui_overlay.c`
+- **软件对焦框**（`webroot/js/viewfinder.js` 的 `startAfOverlay()`、`osd.js` 点击时 `flashAfFocus()`）
+  - 硬件对焦框像素不在 UI/视频缓冲里；改为 daemon 从 `0x4df694/0x4df698` 读 AF 点坐标（`/api/v1/params` 的 `af_x/af_y`），网页每 200 ms 轮询并按 `nx300_view.py` 的标定公式换算成 800×480 坐标自己画（四角括号 + 中心十字，56×42，点击后约 1.2 s 绿色）
+  - 只在 `af_area==0`（选择 AF）或 `touch_af==2`（AF 点）时显示；脸部侦测/跟踪 AF 不画
+
+验证顺序：相机上线 → 传 `ui_fb_test` 到 `/tmp` 跑一遍 → 确认 AF 坐标随对焦点变化 → 再分别部署 daemon 与网页；任何一步异常都回退到当前 `nx-daemon-ui` 与已部署 JS。
