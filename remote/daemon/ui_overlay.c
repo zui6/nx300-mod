@@ -157,19 +157,16 @@ static int s_fb_bright = 0;         /* 1=按亮度判定 alpha（第 4 字节不
 static unsigned char s_fb_pending[UI_OVERLAY_PENDING_BYTES];
 static unsigned long s_fb_seq = 0;
 
-/* 采样判定第 4 字节是不是 24 位 X 的填充：只有 0/255 就退回亮度阈值 */
+/* UI 层的透明度判定。
+ *
+ * 实测 framebuffer 第 4 字节里确有 0..255 的中间值（不是全 0xff），一开始按
+ * 真实 alpha 直接合成，结果菜单/Fn 面板里出现一块块半透明“灰斑”——菜单背景
+ * 里那些中间值并不是显示控制器用的 alpha（X 根窗口是 24 位，第 4 字节不可靠）。
+ * 之前 X11 GetImage 路径一直用亮度阈值（r+g+b > 90 视为 UI）合成，实机效果和
+ * 原机一致，所以 framebuffer 路径也用同一规则，保证观感不退化；而且 alpha 只有
+ * 0/255 两种值，PackBits 体积也从 ~32KB 降到 ~10-17KB。 */
 static int fb_detect_bright(void)
 {
-    const size_t n = (size_t) UI_FB_WIDTH * UI_FB_HEIGHT;
-    const unsigned char *base = (const unsigned char *) s_fb.fb_map;
-    size_t i;
-
-    for (i = 0; i < n; i += 997) {
-        const int x = (int) (i % UI_FB_WIDTH);
-        const int y = (int) (i / UI_FB_WIDTH);
-        const unsigned char v = base[(size_t) y * s_fb.stride + (size_t) x * 4 + 3];
-        if (v != 0 && v != 255) return 0;
-    }
     return 1;
 }
 

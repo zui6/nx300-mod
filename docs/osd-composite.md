@@ -227,12 +227,12 @@ libjpeg 写文件头（SOI）时是**先往 `next_output_byte` 写字节、写�
 
 - **直接 mmap UI 帧缓冲**（`remote/daemon/ui_fb.c`）：从 `/dev/mem` 只读映射 `0x500b0000` 寄存器页，运行时读 `0x500b0920` 的窗口基址，校验页对齐/范围后再只读映射 480×800×4 的 UI 窗口
   - **双缓冲坑**：UI 窗口基址会在 `0xdf300000` / `0xdf480000` 之间来回翻（每次 UI 更新 page flip）。daemon 用 `ui_fb_follow()` 每次扫描读寄存器跟随当前显示缓冲，两块映射都缓存互切，且**哈希基线不重置**（基线是上一帧内容，翻页后仍只差分内容真正变化的块；早期一换缓冲就整屏重传的 bug 由此而来）
-  - **alpha 是真实的预乘 ARGB**：此前 X11 GetImage 看到第 4 字节全是填充 0xff，退回亮度阈值；直接读 framebuffer 发现第 4 字节是真实 alpha（网格线、直方图底色、文字抗锯齿边缘都是中间值），RGB 已预乘（半透明像素 R/G/B ≤ A）。`fb_convert_block()` 直接拿 RGB 作为预乘 UI、alpha 原样使用，**不能再乘一次 alpha**（否则边缘二次变暗）
+  - **alpha 仍用亮度阈值，不用第 4 字节**：直接读 framebuffer 时看到第 4 字节有 0..255 的中间值（网格线、直方图底色、文字抗锯齿边缘），一度按真实预乘 ARGB 合成，但菜单/Fn 面板出现一块块半透明“灰斑”，说明第 4 字节不是显示控制器合成用的可靠 alpha（X 根窗口是 24 位）。改回 X11 路径一直用的亮度阈值（`r+g+b > 90` 视为 UI，alpha 只有 0/255），观感与之前实机验证的一致；而且整屏 alpha RLE 从 ~32KB 降到 10~18KB
   - 16×16 一块，共 1500 块，32 位字混合哈希；全屏扫描实测 6~14 ms（FNV 逐字节版要 40~90 ms）
 - **增量协议 NXP2**（`api_server.c`）：`ui_poll` 与 `ui_stream` 共用
   - 头 16 字节：`"NXP2" | seq:u32 | flags:u32 | nrects:u16 | rsv:u16`；每个矩形 16 字节 `x,y,w,h:u16 | jpeg_len:u32 | alpha_len:u32` + JPEG + PackBits alpha（按行编码，JS 仍按 w*h 顺序解）
   - 变化块按行合并成矩形（最多 32 个；变化过半直接整屏一帧）；`seq` 用于检测客户端漏帧，漏了就补整屏
-  - 小补丁一次约 6~9 KB（菜单动画每帧）；整屏快照约 45~65 KB
+  - 小补丁一次约 6~9 KB（菜单动画每帧）；整屏快照约 50 KB（JPEG 32KB + alpha RLE 17.6KB）
 - **长连接推流 `/api/v1/liveview/ui_stream`**：一次 HTTP 连接，daemon 在 `MG_EV_POLL` 里按间隔扫描，有变化就推补丁帧。相机负载高时一次小 HTTP 往返都要 60~100 ms，轮询模式撑不到 15 fps，所以改成推
   - 连接建好先推一帧整屏；之后空闲 150 ms 扫一次（约 6.7 Hz），页面输入后调 `/api/v1/liveview/ui_boost` 开 2.5 s 加速窗（60 ms 扫一次，约 16.7 Hz）；没有变化时每 1 s 发 16 字节空帧保活
   - 页面（`viewfinder.js` 的 `startUiOverlay()`）用 `fetch` + `ReadableStream` 读流，按矩形把 mask `putImageData` 进 mask canvas、JPEG 解码后 `drawImage` 进 RGB canvas；同一帧的 mask 与 rgb 在同一个 JS tick 里画完。`ui_poll` 轮询留作降级路径；旧 daemon 404 时退回 `ui_ver + ui_pair` 的 legacy 路径
