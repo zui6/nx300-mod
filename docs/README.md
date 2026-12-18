@@ -2,6 +2,7 @@
 
 | 路径 | 内容 |
 |---|---|
+| `hwjpeg-proxy.md` | `:8081` 硬件 JPEG 取景代理：架构、实测、部署与回滚、重启后手动启动、已知风险与故障排查 |
 | `legacy/NX300_PORT_ANALYSIS.md` | 早期会话的移植矩阵与上机进展（菜单链、网页遥控、参数类 `.so` 必须走 ptrace 的结论等） |
 | `legacy/HW_CODEC_ANSWER.md` | 硬编 vs 软编的实测结论，以及「在 daemon 里合成 + 软编一次」的路线与上机前置条件 |
 | `legacy/HW_CODEC_HANDOFF.md` | 硬件编解码四组问题的原始交接文档 |
