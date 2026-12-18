@@ -87,10 +87,27 @@ void liveview_destroy(void)
     free(s_hashs);
 }
 
+/* 整帧 Y 平面哈希（以前只看顶部两行，画面下方在动时会一直拿旧缓冲）。
+ * 96k 个 32 位字，rotate+xor 约 0.3 ms，对 17fps 取景可忽略。 */
+static unsigned int liveview_frame_hash(const unsigned char *p, int width, int height)
+{
+    unsigned int h = 0x811c9dc5u;
+    size_t n = (size_t) width * (size_t) height;
+    size_t i;
+
+    for (i = 0; i + 4 <= n; i += 4) {
+        unsigned int w;
+        memcpy(&w, p + i, 4);
+        h = ((h << 7) | (h >> 25)) ^ w;
+    }
+    return h ^ (h >> 16);
+}
+
 static void liveview_get(bool low_quality,
                          int *frame_width, int *frame_height, int *frame_size)
 {
-    int i, j, hash;
+    int i;
+    unsigned int hash;
     HevcState hevc_state;
 
     *frame_width = get_frame_width();
@@ -118,16 +135,13 @@ static void liveview_get(bool low_quality,
     for (i = 0; i < s_num_video_addrs; i++) {
         unsigned char *p = s_addrs[i];
 
-        hash = 0;
-        for (j = 0; j < *frame_width * 2; j++) {
-            hash += p[j];
-        }
-        if (s_hashs[i] != 0 && hash != s_hashs[i]) {
+        hash = liveview_frame_hash(p, *frame_width, *frame_height);
+        if (s_hashs[i] != 0 && hash != (unsigned int) s_hashs[i]) {
             s_nv12_mem = p;
             //print_log("[%d] framesize = %d", i, *frame_size);
         }
 
-        s_hashs[i] = hash;
+        s_hashs[i] = (int) hash;
     }
 
     /* 刚启动时一帧都没变化过，s_nv12_mem 还是 NULL，

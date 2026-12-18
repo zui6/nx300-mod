@@ -10,7 +10,7 @@
  * nv12    : width*height*3/2 字节，Y 平面在前，UV 交错在后
  * quality : 1..100
  * scale   : 1 = 原始尺寸, 2 = 半尺寸（宽高各除2）
- * out/len : 成功时指向 malloc 出来的 JPEG 数据，调用方负责 free()
+ * out/len : 成功时指向内部复用的 JPEG 缓冲（下次编码会覆盖），调用方不要 free
  *
  * 返回 0 成功，非 0 失败。
  */

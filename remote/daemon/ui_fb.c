@@ -14,6 +14,9 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+#endif
 
 #include "ui_fb.h"
 
@@ -361,22 +364,51 @@ static uint32_t block_hash(const struct ui_fb *fb, int blk)
     const volatile uint8_t *base = (const volatile uint8_t *) fb->fb_map +
                                    (size_t) by * UI_FB_BLK_H * (size_t) fb->stride +
                                    (size_t) bx * UI_FB_BLK_W * UI_FB_BPP;
-    uint32_t rowbuf[UI_FB_BLK_W];
-    uint32_t a = 0x811c9dc5u, b = 0x9e3779b9u;
+    uint32_t rowbuf[UI_FB_BLK_W] __attribute__((aligned(16)));
     int r, c;
 
-    for (r = 0; r < UI_FB_BLK_H; r++) {
-        /* volatile：X 可能同时在写这块物理内存，强制每次都真的从映射内存读 */
-        const volatile uint8_t *src =
-            (const volatile uint8_t *) (base + (size_t) r * (size_t) fb->stride);
-        memcpy(rowbuf, (const void *) src, UI_FB_BLK_W * UI_FB_BPP);
-        for (c = 0; c < UI_FB_BLK_W; c++) {
-            const uint32_t w = rowbuf[c];
-            a += w;
-            b = ((b << 7) | (b >> 25)) ^ w;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    {
+        uint32x4_t acc = vdupq_n_u32(0);
+        uint32x4_t mix = vdupq_n_u32(0x9e3779b9u);
+        uint32_t la[4], lb[4], h = 0x811c9dc5u;
+
+        for (r = 0; r < UI_FB_BLK_H; r++) {
+            /* volatile：X 可能同时在写这块物理内存，强制每次都真的从映射内存读 */
+            const volatile uint8_t *src =
+                (const volatile uint8_t *) (base + (size_t) r * (size_t) fb->stride);
+            memcpy(rowbuf, (const void *) src, UI_FB_BLK_W * UI_FB_BPP);
+            for (c = 0; c < UI_FB_BLK_W; c += 4) {
+                uint32x4_t v = vld1q_u32(rowbuf + c);
+                acc = vaddq_u32(acc, v);
+                mix = veorq_u32(vorrq_u32(vshlq_n_u32(mix, 7),
+                                          vshrq_n_u32(mix, 25)), v);
+            }
         }
+        vst1q_u32(la, acc);
+        vst1q_u32(lb, mix);
+        for (c = 0; c < 4; c++) {
+            h = ((h + la[c]) * 16777619u) ^ lb[c];
+        }
+        return h;
     }
-    return a ^ (b * 2654435761u);
+#else
+    {
+        uint32_t a = 0x811c9dc5u, b = 0x9e3779b9u;
+
+        for (r = 0; r < UI_FB_BLK_H; r++) {
+            const volatile uint8_t *src =
+                (const volatile uint8_t *) (base + (size_t) r * (size_t) fb->stride);
+            memcpy(rowbuf, (const void *) src, UI_FB_BLK_W * UI_FB_BPP);
+            for (c = 0; c < UI_FB_BLK_W; c++) {
+                const uint32_t w = rowbuf[c];
+                a += w;
+                b = ((b << 7) | (b >> 25)) ^ w;
+            }
+        }
+        return a ^ (b * 2654435761u);
+    }
+#endif
 }
 
 int ui_fb_hash_init(struct ui_fb *fb)

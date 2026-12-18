@@ -659,7 +659,7 @@ static long long s_ui_stream_last_ms = 0;
 static long long s_ui_boost_until = 0;
 static int s_ui_stream_initial = 0;
 #define UI_STREAM_IDLE_MS  150
-#define UI_STREAM_BOOST_MS 60
+#define UI_STREAM_BOOST_MS 80
 #define UI_STREAM_BOOST_WINDOW_MS 2500
 
 static void ui_stream_start(struct mg_connection *nc)

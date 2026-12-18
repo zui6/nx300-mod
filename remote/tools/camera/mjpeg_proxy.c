@@ -29,6 +29,7 @@
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/uio.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
@@ -312,14 +313,37 @@ int main(int argc, char **argv)
 
             {
                 char part[128];
+                char tail[2] = "\r\n";
                 int n = snprintf(part, sizeof(part),
                                  "--frame\r\nContent-Type: image/jpeg\r\n"
                                  "Content-Length: %d\r\n\r\n", len);
                 struct timeval tv = { 0, 500000 };   /* 0.5s：卡住的客户端尽快丢弃 */
+                struct iovec iov[3];
+                int idx = 0;
+                size_t off = 0;
+                int failed = 0;
+
                 setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-                if (send(client, part, n, 0) != n ||
-                    send(client, jpeg, len, 0) != len ||
-                    send(client, "\r\n", 2, 0) != 2) {
+                iov[0].iov_base = part;  iov[0].iov_len = (size_t) n;
+                iov[1].iov_base = jpeg;  iov[1].iov_len = (size_t) len;
+                iov[2].iov_base = tail;  iov[2].iov_len = 2;
+                /* 头部+JPEG+结尾一次 writev 发出，少两次小包/syscall */
+                while (idx < 3) {
+                    ssize_t k;
+                    if (off > 0) {
+                        iov[idx].iov_base = (char *) iov[idx].iov_base + off;
+                        iov[idx].iov_len -= off;
+                        off = 0;
+                    }
+                    k = writev(client, &iov[idx], 3 - idx);
+                    if (k <= 0) { failed = 1; break; }
+                    off = (size_t) k;
+                    while (idx < 3 && off >= iov[idx].iov_len) {
+                        off -= iov[idx].iov_len;
+                        idx++;
+                    }
+                }
+                if (failed) {
                     fprintf(stderr, "mjpeg_proxy: client gone\n");
                     close(client);
                     client = -1;

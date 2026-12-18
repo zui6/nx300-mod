@@ -151,8 +151,6 @@ static int fill_planes(const unsigned char *nv12, int width, int height,
     ch = *oh / 2;
 
     need = (size_t) *ow * *oh + 2u * (size_t) cw * ch;
-    fprintf(stderr, "[jpeg] src %dx%d -> %dx%d, need %u bytes\n",
-            width, height, *ow, *oh, (unsigned) need);
     if (need > s_cap) {
         free(s_yp);
         s_yp = (unsigned char *) malloc(need);
@@ -209,8 +207,10 @@ static int fill_planes(const unsigned char *nv12, int width, int height,
     return 0;
 }
 
-/* 把铺好的平面编码成 JPEG。输出在内部缓冲里，调用者不要 free。 */
-static int encode_planes(int ow, int oh, int quality,
+/* 把铺好的平面编码成 JPEG。Y 直接从 y_src（行步长 y_stride）读，不再强制先拷进 s_yp；
+ * 色度仍用 s_cbp/s_crp。输出在内部缓冲里，调用者不要 free。 */
+static int encode_planes(const unsigned char *y_src, int y_stride,
+                         int ow, int oh, int quality,
                          unsigned char **out, unsigned long *out_len)
 {
     struct jpeg_compress_struct *cinfo = &s_cinfo;
@@ -275,7 +275,7 @@ static int encode_planes(int ow, int oh, int quality,
     for (row = 0; row + 16 <= oh; row += 16) {
         int i;
         for (i = 0; i < 16; i++) {
-            yrows[i] = s_yp + (size_t) (row + i) * ow;
+            yrows[i] = (JSAMPROW) (y_src + (size_t) (row + i) * (size_t) y_stride);
         }
         for (i = 0; i < 8; i++) {
             cbrows[i] = s_cbp + (size_t) (row / 2 + i) * cw;
@@ -294,6 +294,43 @@ static int encode_planes(int ow, int oh, int quality,
     return (s_dst.len > 0) ? 0 : -1;
 }
 
+/* 只拆 UV 平面（scale=1、不扩量程时 Y 直接由 encode_planes 从源 NV12 读，省一次 384KB 拷贝） */
+static int fill_uv_only(const unsigned char *nv12, int width, int height,
+                        int *ow, int *oh)
+{
+    int cw, ch, x, y;
+    size_t need;
+    const unsigned char *uv;
+
+    *ow = width & ~1;
+    *oh = height & ~15;
+    if (*ow < 16 || *oh < 16) return -1;
+    cw = *ow / 2;
+    ch = *oh / 2;
+
+    need = (size_t) *ow * *oh + 2u * (size_t) cw * ch;
+    if (need > s_cap) {
+        free(s_yp);
+        s_yp = (unsigned char *) malloc(need);
+        if (s_yp == NULL) { s_cap = 0; return -1; }
+        s_cbp = s_yp + (size_t) *ow * *oh;
+        s_crp = s_cbp + (size_t) cw * ch;
+        s_cap = need;
+    }
+
+    uv = nv12 + (size_t) width * height;
+    for (y = 0; y < ch; y++) {
+        const unsigned char *src = uv + (size_t) y * width;
+        unsigned char *dcb = s_cbp + (size_t) y * cw;
+        unsigned char *dcr = s_crp + (size_t) y * cw;
+        for (x = 0; x < cw; x++) {
+            dcb[x] = src[x * 2];
+            dcr[x] = src[x * 2 + 1];
+        }
+    }
+    return 0;
+}
+
 int jpeg_nv12_encode(const unsigned char *nv12, int width, int height,
                      int quality, int scale, int expand_range,
                      unsigned char **out, unsigned long *out_len)
@@ -301,8 +338,12 @@ int jpeg_nv12_encode(const unsigned char *nv12, int width, int height,
     int ow, oh;
 
     if (nv12 == NULL || out == NULL || out_len == NULL) return -1;
+    if (scale == 1 && !expand_range) {
+        if (fill_uv_only(nv12, width, height, &ow, &oh) != 0) return -1;
+        return encode_planes(nv12, width, ow, oh, quality, out, out_len);
+    }
     if (fill_planes(nv12, width, height, scale, expand_range, &ow, &oh) != 0) return -1;
-    return encode_planes(ow, oh, quality, out, out_len);
+    return encode_planes(s_yp, ow, ow, oh, quality, out, out_len);
 }
 
 /*
@@ -318,7 +359,7 @@ int jpeg_nv12_encode_ui(const unsigned char *nv12, int width, int height,
     if (nv12 == NULL || out == NULL || out_len == NULL) return -1;
     if (fill_planes(nv12, width, height, 1, expand_range, &ow, &oh) != 0) return -1;
     ui_overlay_blend_planar(s_yp, s_cbp, s_crp, ow, oh);
-    return encode_planes(ow, oh, quality, out, out_len);
+    return encode_planes(s_yp, ow, ow, oh, quality, out, out_len);
 }
 
 /* 只编码整幅 NV12 的一个矩形（UI 增量补丁）。 */
@@ -347,10 +388,6 @@ int jpeg_nv12_encode_rect(const unsigned char *nv12, int full_w, int full_h,
         s_cap = need;
     }
 
-    for (i = 0; i < rh; i++) {
-        memcpy(s_yp + (size_t) i * rw,
-               nv12 + (size_t) (y + i) * full_w + x, (size_t) rw);
-    }
     uv = nv12 + (size_t) full_w * full_h;
     for (j = 0; j < ch; j++) {
         const unsigned char *src = uv + (size_t) (y / 2 + j) * full_w + x;
@@ -361,7 +398,9 @@ int jpeg_nv12_encode_rect(const unsigned char *nv12, int full_w, int full_h,
             dcr[i] = src[i * 2 + 1];
         }
     }
-    return encode_planes(rw, rh, quality, out, out_len);
+    /* Y 直接从源 NV12 的行读，不再拷进 s_yp */
+    return encode_planes(nv12 + (size_t) y * full_w + x, full_w,
+                         rw, rh, quality, out, out_len);
 }
 
 /*
