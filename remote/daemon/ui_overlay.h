@@ -48,4 +48,30 @@ void ui_overlay_blend_planar(unsigned char *y, unsigned char *cb, unsigned char 
 /* 释放缓存 */
 void ui_overlay_release(void);
 
+/* ---- 直接 framebuffer 增量模式（:8082 的 ui_poll 用） ----
+ * 不走 X11 GetImage，直接读 UI 窗口内存（ui_fb.c）：16x16 块哈希找变化，
+ * 只把变化块转进 Y/UV/alpha 缓存，并把变化块记到 pending 位图里给网页增量拉取。
+ * 失败时自动退回上面的 X11 路径。 */
+#define UI_OVERLAY_BLK          16
+#define UI_OVERLAY_OUT_W        800
+#define UI_OVERLAY_OUT_H        480
+#define UI_OVERLAY_BLK_COLS     (UI_OVERLAY_OUT_W / UI_OVERLAY_BLK)   /* 50 */
+#define UI_OVERLAY_BLK_ROWS     (UI_OVERLAY_OUT_H / UI_OVERLAY_BLK)   /* 30 */
+#define UI_OVERLAY_BLK_COUNT    (UI_OVERLAY_BLK_COLS * UI_OVERLAY_BLK_ROWS) /* 1500 */
+#define UI_OVERLAY_PENDING_BYTES ((UI_OVERLAY_BLK_COUNT + 7) / 8)     /* 188 */
+
+/* framebuffer 是否可用（首次会尝试 mmap；不可用返回 0） */
+int ui_overlay_fb_available(void);
+
+/* 扫描一次：首次做整屏转换，之后只转换变化块。
+ * 返回变化块数（>=0，首次整屏转换返回 0）或 -1（fb 不可用）。 */
+int ui_overlay_fb_scan(void);
+
+/* 每次扫描（或整屏转换）后递增的序号，网页拿它判断有没有漏帧 */
+unsigned long ui_overlay_fb_seq(void);
+
+/* 自上次 clear 以来变化过的输出块位图（50x30，位序号 = y*50+x） */
+const unsigned char *ui_overlay_fb_pending(void);
+void ui_overlay_fb_pending_clear(void);
+
 #endif

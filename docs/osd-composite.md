@@ -221,16 +221,27 @@ libjpeg 写文件头（SOI）时是**先往 `next_output_byte` 写字节、写�
 - `plus-lighter` 需要较新的浏览器（Chrome 113+ / Safari 16+ / Firefox 123+），更老的引擎退回 `screen`，中间调偏亮
 - 合成是 CPU 软编（libjpeg-turbo NEON），单帧 800×480 约 47–61 ms；不做硬件 JPEG（`/dev/d4_jpeg` 与拍照争用、BMA 分配未知）
 
-## 待上机验证的增量原型（2026-12-18）
+## 增量推流方案（2026-12-18 上机验证）
 
-相机离线时先把两条“去掉 GetImage 整屏扫描”的路子做成了本地代码，**都还没上机、没接入生产 daemon**：
+相机上线后把“去掉 GetImage 整屏扫描”的方案接进了 `:8082`，实测可用：
 
-- **直接 mmap UI 帧缓冲 + 分块哈希**（`remote/daemon/ui_fb.c` / `ui_fb.h` / `ui_fb_test.c`）
-  - 从 `/dev/mem` 只读映射 LCD 寄存器页（`0x500b0000`，0x1000），读 `0x500b0920` 的窗口基址与 `0x928/0x92c` 的尺寸，严格校验（页对齐、合理范围、不与寄存器页重叠）后再 `PROT_READ` 映射 480×800×4 的 UI 窗口
-  - 80×40 像素一块，共 120 块，FNV-1a 32 位哈希，只报告变化块；不复制整屏、不常驻像素缓存
-  - 上机先跑独立探针 `ui_fb_test`（15 s 超时、只读），确认寄存器编码与变化块检测后再考虑接进 `ui_overlay.c`
-- **软件对焦框**（`webroot/js/viewfinder.js` 的 `startAfOverlay()`、`osd.js` 点击时 `flashAfFocus()`）
-  - 硬件对焦框像素不在 UI/视频缓冲里；改为 daemon 从 `0x4df694/0x4df698` 读 AF 点坐标（`/api/v1/params` 的 `af_x/af_y`），网页每 200 ms 轮询并按 `nx300_view.py` 的标定公式换算成 800×480 坐标自己画（四角括号 + 中心十字，56×42，点击后约 1.2 s 绿色）
-  - 只在 `af_area==0`（选择 AF）或 `touch_af==2`（AF 点）时显示；脸部侦测/跟踪 AF 不画
+- **直接 mmap UI 帧缓冲**（`remote/daemon/ui_fb.c`）：从 `/dev/mem` 只读映射 `0x500b0000` 寄存器页，运行时读 `0x500b0920` 的窗口基址，校验页对齐/范围后再只读映射 480×800×4 的 UI 窗口
+  - **双缓冲坑**：UI 窗口基址会在 `0xdf300000` / `0xdf480000` 之间来回翻（每次 UI 更新 page flip）。daemon 用 `ui_fb_follow()` 每次扫描读寄存器跟随当前显示缓冲，两块映射都缓存互切，且**哈希基线不重置**（基线是上一帧内容，翻页后仍只差分内容真正变化的块；早期一换缓冲就整屏重传的 bug 由此而来）
+  - **alpha 是真实的预乘 ARGB**：此前 X11 GetImage 看到第 4 字节全是填充 0xff，退回亮度阈值；直接读 framebuffer 发现第 4 字节是真实 alpha（网格线、直方图底色、文字抗锯齿边缘都是中间值），RGB 已预乘（半透明像素 R/G/B ≤ A）。`fb_convert_block()` 直接拿 RGB 作为预乘 UI、alpha 原样使用，**不能再乘一次 alpha**（否则边缘二次变暗）
+  - 16×16 一块，共 1500 块，32 位字混合哈希；全屏扫描实测 6~14 ms（FNV 逐字节版要 40~90 ms）
+- **增量协议 NXP2**（`api_server.c`）：`ui_poll` 与 `ui_stream` 共用
+  - 头 16 字节：`"NXP2" | seq:u32 | flags:u32 | nrects:u16 | rsv:u16`；每个矩形 16 字节 `x,y,w,h:u16 | jpeg_len:u32 | alpha_len:u32` + JPEG + PackBits alpha（按行编码，JS 仍按 w*h 顺序解）
+  - 变化块按行合并成矩形（最多 32 个；变化过半直接整屏一帧）；`seq` 用于检测客户端漏帧，漏了就补整屏
+  - 小补丁一次约 6~9 KB（菜单动画每帧）；整屏快照约 45~65 KB
+- **长连接推流 `/api/v1/liveview/ui_stream`**：一次 HTTP 连接，daemon 在 `MG_EV_POLL` 里按间隔扫描，有变化就推补丁帧。相机负载高时一次小 HTTP 往返都要 60~100 ms，轮询模式撑不到 15 fps，所以改成推
+  - 连接建好先推一帧整屏；之后空闲 150 ms 扫一次（约 6.7 Hz），页面输入后调 `/api/v1/liveview/ui_boost` 开 2.5 s 加速窗（60 ms 扫一次，约 16.7 Hz）；没有变化时每 1 s 发 16 字节空帧保活
+  - 页面（`viewfinder.js` 的 `startUiOverlay()`）用 `fetch` + `ReadableStream` 读流，按矩形把 mask `putImageData` 进 mask canvas、JPEG 解码后 `drawImage` 进 RGB canvas；同一帧的 mask 与 rgb 在同一个 JS tick 里画完。`ui_poll` 轮询留作降级路径；旧 daemon 404 时退回 `ui_ver + ui_pair` 的 legacy 路径
+- **软件对焦框**（`viewfinder.js` 的 `startAfOverlay()`、`osd.js` 点击时 `flashAfFocus()`）
+  - `params.c` 只读 `0x4df694/0x4df698` 得到 AF 点坐标（`/api/v1/params` 的 `af_x/af_y`），网页按 `nx300_view.py` 标定公式换算成 800×480 自己画；只在 `af_area==0`（选择 AF）或 `touch_af==2`（AF 点）显示，脸部侦测/跟踪 AF 不画
 
-验证顺序：相机上线 → 传 `ui_fb_test` 到 `/tmp` 跑一遍 → 确认 AF 坐标随对焦点变化 → 再分别部署 daemon 与网页；任何一步异常都回退到当前 `nx-daemon-ui` 与已部署 JS。
+实测（2026-12-18，NX300 1.45）：
+- 空闲推流时视频 `:8081?scale=1` 帧率 17.3 → 17.5 fps（无影响）；持续 boost 扫描时 15.7 fps（约 -10%）
+- 菜单打开/关闭的补丁首帧：取决于相机自身 UI 重绘/翻页（实测 0.3~0.8 s 波动），daemon 检测延迟 ≤60 ms（boost）/ ≤150 ms（idle），编码 3~7 ms；相机 UI 自身动画帧约 150 ms 一帧（~7 fps），每帧补丁 6~9 KB 都能跟上
+- 浏览器实测：初始整屏 + 菜单开/关补丁渲染正确、图层对齐、控制台无错误
+
+验证工具：`tools/ui_poll_check.py`（NXP2 全量/空闲校验）、`tools/ui_stream_check.py`（推流补丁延迟测量）。

@@ -11,6 +11,8 @@
 | `push.py` / `pull.py` | 构建机 SFTP 上传 / 下载 |
 | `osd_cost.py` | 测量 8781 OSD 轮询对相机 CPU 的影响：`python osd_cost.py 10 15` |
 | `lut_acceptance.py` | LUT 移植剩余验收项：`status` / `stability` / `focus` / `raw` / `all`，默认只读，注入按键或拍照需加 `--allow-writes`（详见脚本头部） |
+| `ui_poll_check.py` | 校验 `:8082` 的 NXP2 增量 UI 接口：取整屏快照、解析矩形并验证异常/空闲响应 |
+| `ui_stream_check.py` | 连接 `/api/v1/liveview/ui_stream` 推流，验证整屏帧与按键后补丁到达延迟/大小（`--keys Menu,Menu`、`--watch 5`） |
 | `box/nxbuild.sh` | 构建机上的 NX300 ABI 构建配方（`-nostdlib` + 自写 `crt0_arm.S` + 直链相机 `libc-2.13.so`）；`--smoke` 用 `qemu-arm -L sysroot` 预跑，`--shared` 编注入用 `.so` |
 
 ## 环境

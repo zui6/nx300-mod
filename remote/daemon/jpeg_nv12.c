@@ -321,6 +321,49 @@ int jpeg_nv12_encode_ui(const unsigned char *nv12, int width, int height,
     return encode_planes(ow, oh, quality, out, out_len);
 }
 
+/* 只编码整幅 NV12 的一个矩形（UI 增量补丁）。 */
+int jpeg_nv12_encode_rect(const unsigned char *nv12, int full_w, int full_h,
+                          int x, int y, int rw, int rh, int quality,
+                          unsigned char **out, unsigned long *out_len)
+{
+    int cw, ch, i, j;
+    size_t need;
+    const unsigned char *uv;
+
+    if (nv12 == NULL || out == NULL || out_len == NULL) return -1;
+    if (rw < 16 || rh < 16 || (rw & 15) || (rh & 15)) return -1;
+    if (x < 0 || y < 0 || (x & 1) || (y & 1)) return -1;
+    if (x + rw > full_w || y + rh > full_h) return -1;
+
+    cw = rw / 2;
+    ch = rh / 2;
+    need = (size_t) rw * rh + 2u * (size_t) cw * ch;
+    if (need > s_cap) {
+        free(s_yp);
+        s_yp = (unsigned char *) malloc(need);
+        if (s_yp == NULL) { s_cap = 0; return -1; }
+        s_cbp = s_yp + (size_t) rw * rh;
+        s_crp = s_cbp + (size_t) cw * ch;
+        s_cap = need;
+    }
+
+    for (i = 0; i < rh; i++) {
+        memcpy(s_yp + (size_t) i * rw,
+               nv12 + (size_t) (y + i) * full_w + x, (size_t) rw);
+    }
+    uv = nv12 + (size_t) full_w * full_h;
+    for (j = 0; j < ch; j++) {
+        const unsigned char *src = uv + (size_t) (y / 2 + j) * full_w + x;
+        unsigned char *dcb = s_cbp + (size_t) j * cw;
+        unsigned char *dcr = s_crp + (size_t) j * cw;
+        for (i = 0; i < cw; i++) {
+            dcb[i] = src[i * 2];
+            dcr[i] = src[i * 2 + 1];
+        }
+    }
+    return encode_planes(rw, rh, quality, out, out_len);
+}
+
 /*
  * 把一张 8 位灰度图编成 JPEG。invert 非 0 时先取反（255 - v）。
  * 给 UI 层的 alpha 掩码用：网页要的是「把视频压暗多少」，也就是 255 - alpha。

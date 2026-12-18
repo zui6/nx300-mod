@@ -114,8 +114,8 @@ int main(void)
         ui_fb_close(&fb);
         return 3;
     }
-    printf("[test] hash_init OK: %d blocks in %lld us (FNV-1a 32, 80x40/block)\n",
-           UI_FB_NUM_BLOCKS, t_init);
+    printf("[test] hash_init OK: %d blocks in %lld us (word mix, %dx%d/block)\n",
+           UI_FB_NUM_BLOCKS, t_init, UI_FB_BLK_W, UI_FB_BLK_H);
 
     usleep(300 * 1000); /* 300ms：期间 UI 可能不变 */
 
@@ -131,10 +131,28 @@ int main(void)
     printf("[test] hash_refresh after 300ms: changed=%d blocks in %lld us\n",
            n, t_refresh);
     if (n > 0) {
-        const uint8_t *list = ui_fb_changed_list(&fb);
+        const uint16_t *list = ui_fb_changed_list(&fb);
         printf("[test] changed block list:");
-        for (i = 0; i < n; i++) printf(" %u", (unsigned) list[i]);
+        for (i = 0; i < n && i < 32; i++) printf(" %u", (unsigned) list[i]);
+        if (n > 32) printf(" ...");
         printf("\n");
+    }
+    /* 连跑 20 次扫描，测稳定耗时（UI 一般不变，changed 应为 0） */
+    {
+        long long bmin = 0, bsum = 0, bmax = 0, b;
+        int it, chg_sum = 0;
+        for (it = 0; it < 20; it++) {
+            t0 = now_us();
+            n = ui_fb_hash_refresh(&fb);
+            t1 = now_us();
+            b = t1 - t0;
+            if (it == 0 || b < bmin) bmin = b;
+            if (b > bmax) bmax = b;
+            bsum += b;
+            if (n > 0) chg_sum += n;
+        }
+        printf("[test] bench 20 scans: min=%lld avg=%lld max=%lld us, changed_total=%d\n",
+               bmin, bsum / 20, bmax, chg_sum);
     }
     printf("[test] bitmap:");
     {

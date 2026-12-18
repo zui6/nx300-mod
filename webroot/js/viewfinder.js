@@ -332,12 +332,14 @@ ViewFinder.prototype.addMjpegView = function () {
     this.canvasContainer.append(this.mjpegImg);
 
     /* Both start hidden: showing rgb before its mask lands would flash the UI
-       over un-darkened video for a frame. The mask is a canvas because the daemon
-       sends lossless RLE alpha, not a second (slow) JPEG. */
+       over un-darkened video for a frame. Both are canvases now: the incremental
+       protocol draws per-rectangle patches into them. */
     this.uiMask = $('<canvas width="800" height="480"></canvas>')
         .addClass('nx300-ui nx300-ui-mask');
     this.uiMaskCtx = this.uiMask[0].getContext('2d');
-    this.uiRgb = $('<img alt="" />').addClass('nx300-ui nx300-ui-rgb');
+    this.uiRgb = $('<canvas width="800" height="480"></canvas>')
+        .addClass('nx300-ui nx300-ui-rgb');
+    this.uiRgbCtx = this.uiRgb[0].getContext('2d');
     this.canvasContainer.append(this.uiMask, this.uiRgb);
 
     /* Software AF box: the camera draws its focus frame in the display
@@ -503,6 +505,9 @@ ViewFinder.prototype.startUiOverlay = function (base) {
     var self = this;
     var host = document.location.hostname;
     var ns = '.nx300ui' + (ViewFinder.uiSeq = (ViewFinder.uiSeq || 0) + 1);
+    var stopped = false;
+    var legacy = false;
+
     var lastVersion = null;
     var pollTimer = null;
     var periodicTimer = null;
@@ -510,6 +515,34 @@ ViewFinder.prototype.startUiOverlay = function (base) {
     var busy = false;
     var pending = false;
     var pendingForce = false;
+
+    /* Incremental (NXP2) state. seq is the last sequence number we fully applied;
+       0xFFFFFFFF asks the daemon for a full snapshot. */
+    var seq = 0xFFFFFFFF;
+    var patchTimer = null;
+    var patchBusy = false;
+    var boostUntil = 0;
+    var POLL_IDLE_MS = 80;     /* ~12 Hz when idle */
+    var POLL_BOOST_MS = 30;    /* ~33 Hz for 2.5 s after any input */
+
+    var overlayActive = false;
+    var streamActive = false;
+    var streamAbort = null;
+    var rbuf = new Uint8Array(0);
+    var frameQueue = [];
+    var applying = false;
+    var streamFails = 0;
+    var streamGotFrame = false;
+
+    function activateOverlay() {
+        if (overlayActive) return;
+        overlayActive = true;
+        /* The UI now comes from the overlay layers, so stop the OSD polling —
+           that polling is the expensive part. The canvas stays for touch. */
+        self.controller.osd.streamHasUi = true;
+        self.controller.osd.stop();
+        self.controller.osd.clear();
+    }
 
     function getBuffer(url, cb) {
         var xhr = new XMLHttpRequest();
@@ -550,6 +583,234 @@ ViewFinder.prototype.startUiOverlay = function (base) {
         return out;
     }
 
+    /* ---- incremental protocol (NXP2) ----
+       "NXP2" | seq:u32 | flags:u32 | nrects:u16 | rsv:u16
+       per rect: x,y,w,h:u16 | jpeg_len:u32 | alpha_len:u32 | jpeg | alpha(RLM)
+       seq is compared by the daemon; sending an old seq returns either the
+       accumulated patch set or one full-screen rect. */
+    function applyNxp2(buf, cb) {
+        var bytes = new Uint8Array(buf);
+        var view = new DataView(buf);
+        if (bytes.length < 16 || bytes[0] !== 78 || bytes[1] !== 88 ||
+            bytes[2] !== 80 || bytes[3] !== 50) throw 0;
+        var newSeq = view.getUint32(4, true);
+        var nrects = view.getUint16(12, true);
+        var off = 16;
+        var patches = [];
+        var i, k;
+
+        for (i = 0; i < nrects; i++) {
+            if (off + 16 > bytes.length) throw 0;
+            var x = view.getUint16(off, true);
+            var y = view.getUint16(off + 2, true);
+            var w = view.getUint16(off + 4, true);
+            var h = view.getUint16(off + 6, true);
+            var jlen = view.getUint32(off + 8, true);
+            var alen = view.getUint32(off + 12, true);
+            off += 16;
+            if (off + jlen + alen > bytes.length) throw 0;
+            var mask = new ImageData(new Uint8ClampedArray(decodeAlpha(
+                bytes.subarray(off + jlen, off + jlen + alen), w, h)), w, h);
+            var blob = new Blob([bytes.subarray(off, off + jlen)], {type: 'image/jpeg'});
+            off += jlen + alen;
+            patches.push({x: x, y: y, mask: mask, blob: blob});
+        }
+        if (!patches.length) {
+            seq = newSeq;
+            activateOverlay();
+            cb();
+            return;
+        }
+        var remaining = patches.length;
+        var failed = false;
+        function onImage() {
+            remaining--;
+            if (remaining > 0) return;
+            if (failed) {
+                for (k = 0; k < patches.length; k++) {
+                    if (patches[k].url) URL.revokeObjectURL(patches[k].url);
+                }
+                cb();
+                return;
+            }
+            /* Draw mask and rgb in the same tick so the layers never disagree. */
+            for (k = 0; k < patches.length; k++) {
+                var pt = patches[k];
+                self.uiMaskCtx.putImageData(pt.mask, pt.x, pt.y);
+                self.uiRgbCtx.drawImage(pt.img, pt.x, pt.y);
+                URL.revokeObjectURL(pt.url);
+            }
+            self.uiRgb.show();
+            self.uiMask.show();
+            seq = newSeq;
+            activateOverlay();
+            cb();
+        }
+        for (k = 0; k < patches.length; k++) {
+            (function (pt) {
+                var img = new Image();
+                pt.url = URL.createObjectURL(pt.blob);
+                pt.img = img;
+                img.onload = onImage;
+                img.onerror = function () { failed = true; onImage(); };
+                img.src = pt.url;
+            })(patches[k]);
+        }
+    }
+
+    function schedulePatch(delay) {
+        if (stopped || legacy) return;
+        if (patchTimer) clearTimeout(patchTimer);
+        var d = (delay !== undefined) ? delay
+            : ((Date.now() < boostUntil) ? POLL_BOOST_MS : POLL_IDLE_MS);
+        patchTimer = setTimeout(pollPatch, d);
+    }
+
+    function pollPatch() {
+        if (stopped || legacy || patchBusy) return;
+        patchTimer = null;
+        patchBusy = true;
+        var xhr = new XMLHttpRequest();
+        xhr.open('GET', base + 'ui_poll?seq=' + seq + '&q=80&t=' + Date.now(), true);
+        xhr.responseType = 'arraybuffer';
+        xhr.timeout = 2500;
+        xhr.onload = function () {
+            patchBusy = false;
+            if (stopped || legacy) return;
+            if (xhr.status === 200) {
+                try {
+                    applyNxp2(xhr.response, function () { schedulePatch(); });
+                } catch (e) {
+                    schedulePatch(200);
+                }
+                return;
+            }
+            if (xhr.status === 404) {
+                startLegacy();      /* old daemon: no ui_poll */
+                return;
+            }
+            schedulePatch(500);
+        };
+        xhr.onerror = xhr.ontimeout = function () {
+            patchBusy = false;
+            if (!stopped && !legacy) schedulePatch(500);
+        };
+        xhr.send();
+    }
+
+    function startPatchLoop() {
+        legacy = false;
+        activateOverlay();
+        pollPatch();
+    }
+
+    /* ---- long-lived push stream (ui_stream) ----
+       Same NXP2 frames as ui_poll, but one connection stays open and the daemon
+       pushes changes as soon as it sees them (no per-poll HTTP round trip). */
+    function pumpFrames() {
+        if (applying || !frameQueue.length || stopped) return;
+        applying = true;
+        var frame = frameQueue.shift();
+        try {
+            applyNxp2(frame, function () {
+                applying = false;
+                if (!stopped) pumpFrames();
+            });
+        } catch (e) {
+            applying = false;
+            if (!stopped) pumpFrames();
+        }
+    }
+
+    function onStreamData(chunk) {
+        var nb = new Uint8Array(rbuf.length + chunk.length);
+        nb.set(rbuf, 0);
+        nb.set(chunk, rbuf.length);
+        rbuf = nb;
+        for (;;) {
+            if (rbuf.length < 16) break;
+            if (rbuf[0] !== 78 || rbuf[1] !== 88 || rbuf[2] !== 80 || rbuf[3] !== 50) {
+                rbuf = new Uint8Array(0);   /* desync: drop and let reconnect resend */
+                break;
+            }
+            var dv = new DataView(rbuf.buffer, rbuf.byteOffset, rbuf.length);
+            var nrects = dv.getUint16(12, true);
+            var off = 16, ok = true, i;
+            for (i = 0; i < nrects; i++) {
+                if (off + 16 > rbuf.length) { ok = false; break; }
+                var jl = dv.getUint32(off + 8, true);
+                var al = dv.getUint32(off + 12, true);
+                off += 16 + jl + al;
+                if (off > rbuf.length) { ok = false; break; }
+            }
+            if (!ok) break;
+            var frame = rbuf.buffer.slice(rbuf.byteOffset, rbuf.byteOffset + off);
+            rbuf = rbuf.subarray(off);
+            if (rbuf.length === 0) rbuf = new Uint8Array(0);
+            streamGotFrame = true;
+            streamFails = 0;
+            frameQueue.push(frame);
+            pumpFrames();
+        }
+    }
+
+    function streamEnded() {
+        if (stopped || legacy) return;
+        streamActive = false;
+        streamAbort = null;
+        streamFails++;
+        if (streamFails >= 3 && !streamGotFrame) {
+            /* The daemon answered but never sent a frame: fall back to polling. */
+            startPollingProbe();
+            return;
+        }
+        setTimeout(function () {
+            if (!stopped && !legacy && !streamActive) startStream();
+        }, 1000);
+    }
+
+    function startStream() {
+        if (stopped || legacy || streamActive) return;
+        if (typeof fetch !== 'function' || !window.ReadableStream) {
+            startPollingProbe();
+            return;
+        }
+        var ctrl = (typeof AbortController === 'function') ? new AbortController() : null;
+        streamAbort = ctrl;
+        streamActive = true;
+        fetch(base + 'ui_stream?q=80&t=' + Date.now(), {
+            cache: 'no-store',
+            signal: ctrl ? ctrl.signal : undefined
+        }).then(function (res) {
+            if (stopped) return;
+            if (res.status === 404) {
+                streamActive = false;
+                startLegacy();
+                return;
+            }
+            if (!res.ok || !res.body || !res.body.getReader) {
+                streamEnded();
+                return;
+            }
+            var reader = res.body.getReader();
+            function readLoop() {
+                reader.read().then(function (r) {
+                    if (stopped) return;
+                    if (r.done) { streamEnded(); return; }
+                    try {
+                        onStreamData(r.value);
+                    } catch (e) {
+                        streamEnded();
+                        return;
+                    }
+                    readLoop();
+                }, function () { streamEnded(); });
+            }
+            readLoop();
+        }, function () { streamEnded(); });
+    }
+
+    /* ---- legacy protocol (full ui_pair snapshot + ui_ver polling) ---- */
     function loadPair(force, done) {
         if (busy) {
             pending = true;
@@ -561,7 +822,7 @@ ViewFinder.prototype.startUiOverlay = function (base) {
         function finish() {
             busy = false;
             if (done) done();
-            if (pending) {
+            if (pending && !stopped) {
                 pending = false;
                 var again = pendingForce;
                 pendingForce = false;
@@ -571,7 +832,7 @@ ViewFinder.prototype.startUiOverlay = function (base) {
         var stamp = Date.now();
         var refresh = force ? '&refresh=1' : '';
         getBuffer(base + 'ui_pair?q=80&ui_ms=' + (force ? 0 : 2000) + refresh + '&t=' + stamp, function (buf) {
-            if (!buf) {
+            if (!buf || stopped) {
                 finish();
                 return;
             }
@@ -584,28 +845,42 @@ ViewFinder.prototype.startUiOverlay = function (base) {
                 var w = view.getUint16(12, true);
                 var h = view.getUint16(14, true);
                 if (16 + jpegLen + alphaLen !== bytes.length) throw 0;
-                var image = new Blob([bytes.subarray(16, 16 + jpegLen)], {type: 'image/jpeg'});
                 var mask = new ImageData(new Uint8ClampedArray(decodeAlpha(
                     bytes.subarray(16 + jpegLen), w, h)), w, h);
                 self.uiMaskCtx.putImageData(mask, 0, 0);
+                var image = new Blob([bytes.subarray(16, 16 + jpegLen)], {type: 'image/jpeg'});
                 var url = URL.createObjectURL(image);
-                self.uiRgb.attr('src', url).show();
-                self.uiMask.show();
-                setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+                var img = new Image();
+                img.onload = function () {
+                    if (!stopped) {
+                        self.uiRgbCtx.drawImage(img, 0, 0);
+                        self.uiRgb.show();
+                        self.uiMask.show();
+                    }
+                    URL.revokeObjectURL(url);
+                    finish();
+                };
+                img.onerror = function () {
+                    URL.revokeObjectURL(url);
+                    finish();
+                };
+                img.src = url;
             } catch (e) {
                 /* A partial/old response must not replace the last good overlay. */
+                finish();
             }
-            finish();
         });
     }
 
-    function poll() {
+    function pollVersion() {
         pollTimer = setTimeout(function () {
+            if (stopped) return;
             $.ajax({
                 url: base + 'ui_ver?t=' + Date.now(),
                 dataType: 'text',
                 timeout: 2000,
                 success: function (text) {
+                    if (stopped) return;
                     var v = parseInt(text, 10);
                     if (!isNaN(v)) {
                         if (lastVersion !== null && v !== lastVersion) {
@@ -613,52 +888,108 @@ ViewFinder.prototype.startUiOverlay = function (base) {
                         }
                         lastVersion = v;
                     }
-                    poll();
+                    pollVersion();
                 },
-                error: function () { poll(); }
+                error: function () { if (!stopped) pollVersion(); }
             });
         }, 500);
+    }
+
+    function startLegacy() {
+        if (legacy || stopped) return;
+        legacy = true;
+        if (patchTimer) { clearTimeout(patchTimer); patchTimer = null; }
+        $.ajax({
+            url: base + 'ui_ver?t=' + Date.now(),
+            dataType: 'text',
+            timeout: 3000,
+            success: function (text) {
+                if (stopped) return;
+                var v = parseInt(text, 10);
+                if (isNaN(v)) return;   /* not the UI daemon: leave the OSD polling alone */
+                lastVersion = v;
+                self.controller.osd.streamHasUi = true;
+                self.controller.osd.stop();
+                self.controller.osd.clear();
+                loadPair(true, function () {
+                    if (stopped) return;
+                    periodicTimer = setInterval(function () { loadPair(false); }, 2000);
+                    pollVersion();
+                });
+            }
+        });
     }
 
     $(document).on('ajaxComplete' + ns, function (e, xhr, settings) {
         var url = settings && settings.url;
         /* the trailing '?' leaves inject_keep_alive out: it is a 25 s heartbeat */
         if (!url || url.indexOf(host + '/api/v1/input/inject?') < 0) return;
-        if (inputTimer) clearTimeout(inputTimer);
-        inputTimer = setTimeout(function () {
-            inputTimer = null;
-            loadPair(true);
-        }, 40);
+        if (legacy) {
+            if (inputTimer) clearTimeout(inputTimer);
+            inputTimer = setTimeout(function () { inputTimer = null; loadPair(true); }, 40);
+        } else if (streamActive) {
+            /* ask the daemon to scan at ~28 Hz for 2.5 s */
+            try {
+                var b = new XMLHttpRequest();
+                b.open('GET', base + 'ui_boost?t=' + Date.now(), true);
+                b.send();
+            } catch (e) { /* ignore */ }
+        } else if (!stopped) {
+            boostUntil = Date.now() + 2500;
+            if (patchTimer) { clearTimeout(patchTimer); patchTimer = null; }
+            if (!patchBusy) pollPatch();
+        }
     });
 
     this.stopUiOverlay = function () {
+        stopped = true;
+        if (streamAbort) {
+            try { streamAbort.abort(); } catch (e) { /* ignore */ }
+            streamAbort = null;
+        }
+        streamActive = false;
+        rbuf = new Uint8Array(0);
+        frameQueue = [];
         if (pollTimer) clearTimeout(pollTimer);
         if (periodicTimer) clearInterval(periodicTimer);
         if (inputTimer) clearTimeout(inputTimer);
-        pollTimer = periodicTimer = inputTimer = null;
+        if (patchTimer) clearTimeout(patchTimer);
+        pollTimer = periodicTimer = inputTimer = patchTimer = null;
         $(document).off('ajaxComplete' + ns);
     };
 
-    $.ajax({
-        url: base + 'ui_ver?t=' + Date.now(),
-        dataType: 'text',
-        timeout: 3000,
-        success: function (text) {
-            var v = parseInt(text, 10);
-            if (isNaN(v)) return;   /* not the UI daemon: leave the OSD polling alone */
-            lastVersion = v;
-            /* The UI now comes from the overlay images, so stop the OSD polling —
-               that polling is the expensive part. The canvas stays for touch. */
-            self.controller.osd.streamHasUi = true;
-            self.controller.osd.stop();
-            self.controller.osd.clear();
-            loadPair(true, function () {
-                periodicTimer = setInterval(function () { loadPair(false); }, 2000);
-                poll();
-            });
-        }
-    });
-}
+    /* Polling fallback when fetch streaming is unavailable: probe ui_poll once;
+       while probing, leave OSD polling untouched so a missing :8082 falls back. */
+    function startPollingProbe() {
+        if (stopped) return;
+        var xhr = new XMLHttpRequest();
+        xhr.open('GET', base + 'ui_poll?seq=4294967295&q=80&t=' + Date.now(), true);
+        xhr.responseType = 'arraybuffer';
+        xhr.timeout = 4000;
+        xhr.onload = function () {
+            if (stopped) return;
+            if (xhr.status === 200) {
+                try {
+                    applyNxp2(xhr.response, function () {
+                        if (!stopped) startPatchLoop();
+                    });
+                } catch (e) {
+                    setTimeout(startPollingProbe, 2000);
+                }
+            } else if (xhr.status === 404) {
+                startLegacy();
+            } else {
+                setTimeout(startPollingProbe, 2000);
+            }
+        };
+        xhr.onerror = xhr.ontimeout = function () {
+            if (!stopped) setTimeout(startPollingProbe, 2000);
+        };
+        xhr.send();
+    }
+
+    startStream();
+};
 
 ViewFinder.prototype.destroy = function () {
     if (this.stopAfOverlay) {

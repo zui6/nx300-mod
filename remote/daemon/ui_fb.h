@@ -15,7 +15,7 @@
  *     从寄存器读出并严格校验后的 UI 窗口（480x800x4 = 1,536,000 字节）。
  *   - 两段都是 PROT_READ | MAP_SHARED，不写任何像素/寄存器。
  *   - 不额外分配 1.5MB 整屏副本：直接读映射内存；只有哈希基线数组
- *     (120 * 4B)、变化位图 (15B)、变化块列表 (120B) 和一行 320B 的小栈缓冲。
+ *     (1500 * 4B)、变化位图 (188B)、变化块列表 (1500 * 2B) 和一块 64B 的小栈缓冲。
  *   - 读块按行 memcpy 到 320B 小缓冲再哈希，避免大 memcpy 峰值。
  *
  * 线程安全：无全局状态（除 libc），同一 struct ui_fb 不要并发使用。
@@ -44,14 +44,14 @@ extern "C" {
 #define UI_FB_STRIDE          (UI_FB_WIDTH * UI_FB_BPP)     /* 1920 */
 #define UI_FB_SIZE            (UI_FB_HEIGHT * UI_FB_STRIDE) /* 1,536,000 */
 
-/* ---- 分块：80x40 像素 -> 6 列 x 20 行 = 120 块 ---- */
-#define UI_FB_BLK_W           80
-#define UI_FB_BLK_H           40
-#define UI_FB_BLK_BYTES       (UI_FB_BLK_W * UI_FB_BLK_H * UI_FB_BPP) /* 12800 */
-#define UI_FB_COLS            (UI_FB_WIDTH / UI_FB_BLK_W)   /* 6 */
-#define UI_FB_ROWS            (UI_FB_HEIGHT / UI_FB_BLK_H)  /* 20 */
-#define UI_FB_NUM_BLOCKS      (UI_FB_COLS * UI_FB_ROWS)     /* 120 */
-#define UI_FB_BITMAP_BYTES    ((UI_FB_NUM_BLOCKS + 7) / 8)  /* 15 */
+/* ---- 分块：16x16 像素 -> 30 列 x 50 行 = 1500 块（增量更新粒度） ---- */
+#define UI_FB_BLK_W           16
+#define UI_FB_BLK_H           16
+#define UI_FB_BLK_BYTES       (UI_FB_BLK_W * UI_FB_BLK_H * UI_FB_BPP) /* 1024 */
+#define UI_FB_COLS            (UI_FB_WIDTH / UI_FB_BLK_W)   /* 30 */
+#define UI_FB_ROWS            (UI_FB_HEIGHT / UI_FB_BLK_H)  /* 50 */
+#define UI_FB_NUM_BLOCKS      (UI_FB_COLS * UI_FB_ROWS)     /* 1500 */
+#define UI_FB_BITMAP_BYTES    ((UI_FB_NUM_BLOCKS + 7) / 8)  /* 188 */
 
 /* ---- 返回码 ---- */
 enum {
@@ -80,15 +80,20 @@ struct ui_fb_regs {
 
 struct ui_fb {
     struct ui_fb_regs regs;
-    void *fb_map;           /* UI 窗口只读映射（非 NULL 表示已打开） */
+    void *reg_map;          /* 常驻的 LCD 寄存器页映射（用于跟随窗口基址变化） */
+    size_t reg_map_len;     /* 0x1000 */
+    void *fb_map;           /* 当前显示中的 UI 窗口只读映射（非 NULL 表示已打开） */
     size_t fb_map_len;      /* 映射长度（页对齐） */
+    void *alt_map;          /* 双缓冲的另一块窗口映射（切换时互换，省得反复 mmap） */
+    size_t alt_map_len;
+    uint32_t alt_base;
     uint32_t base_phys;     /* 实际映射的物理基址 */
     int width;
     int height;
     int stride;
-    uint32_t hashes[UI_FB_NUM_BLOCKS];              /* 120 * 4B 基线哈希 */
-    uint8_t changed_bits[UI_FB_BITMAP_BYTES];       /* 120 bit 位图 */
-    uint8_t changed_list[UI_FB_NUM_BLOCKS];         /* 变化块索引列表 */
+    uint32_t hashes[UI_FB_NUM_BLOCKS];              /* 1500 * 4B 基线哈希 */
+    uint8_t changed_bits[UI_FB_BITMAP_BYTES];       /* 1500 bit 位图 */
+    uint16_t changed_list[UI_FB_NUM_BLOCKS];        /* 变化块索引列表 */
     int n_changed;                                  /* 最近一次 refresh 的变化块数 */
     int has_prev;                                   /* 是否已有基线 */
 };
@@ -105,12 +110,19 @@ int ui_fb_probe(struct ui_fb_regs *regs, char *err, size_t errlen);
  */
 int ui_fb_open(struct ui_fb *fb, char *err, size_t errlen);
 
+/*
+ * 检查 0x500b0920 的窗口基址是否变了（显示控制器/ X 会换缓冲，实测见过
+ * 0xdf300000 与 0xdf480000 来回切）。变了就校验新基址、重新 mmap 并重置
+ * 哈希基线。返回 1=换了缓冲（调用方应整屏重转），0=未变，<0=出错。
+ */
+int ui_fb_follow(struct ui_fb *fb, char *err, size_t errlen);
+
 /* 解除映射并清空状态。可重复调用。 */
 void ui_fb_close(struct ui_fb *fb);
 
 /*
- * 分块哈希（每块 80x40 像素 = 40 行 x 320 字节，FNV-1a 32 位）。
- *   ui_fb_hash_init:    计算 120 块基线哈希，变化计数清零。
+ * 分块哈希（每块 16x16 像素 = 16 行 x 64 字节，32 位字混合）。
+ *   ui_fb_hash_init:    计算 1500 块基线哈希，变化计数清零。
  *   ui_fb_hash_refresh: 重算并与基线比较，更新基线；返回变化块数（>=0）
  *                       或负错误码。变化块索引见 changed_list/位图。
  */
@@ -120,7 +132,7 @@ int ui_fb_hash_refresh(struct ui_fb *fb);
 int ui_fb_changed_count(const struct ui_fb *fb);
 int ui_fb_block_changed(const struct ui_fb *fb, int blk);
 const uint8_t *ui_fb_changed_bitmap(const struct ui_fb *fb);
-const uint8_t *ui_fb_changed_list(const struct ui_fb *fb);
+const uint16_t *ui_fb_changed_list(const struct ui_fb *fb);
 uint32_t ui_fb_block_hash(const struct ui_fb *fb, int blk);
 
 /*

@@ -34,4 +34,13 @@ int jpeg_nv12_encode_ui(const unsigned char *nv12, int width, int height,
 int jpeg_gray_encode(const unsigned char *gray, int width, int height, int quality,
                      int invert, unsigned char **out, unsigned long *out_len);
 
+/*
+ * 只编码整幅 NV12 里的一个矩形（给 UI 增量补丁用）。
+ * x/y 必须偶数，rw/rh 必须是 16 的倍数；输出在内部缓冲里（下次编码会覆盖），
+ * 调用者不要再 free。
+ */
+int jpeg_nv12_encode_rect(const unsigned char *nv12, int full_w, int full_h,
+                          int x, int y, int rw, int rh, int quality,
+                          unsigned char **out, unsigned long *out_len);
+
 #endif

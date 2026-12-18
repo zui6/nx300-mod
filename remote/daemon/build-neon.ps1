@@ -34,7 +34,7 @@ $daemon = @(
     'api_server.c', 'command.c', 'fields.c', 'gallery.c', 'input.c', 'jpeg_nv12.c',
     'lcd.c', 'led.c', 'liveview.c', 'main.c', 'mongoose.c', 'names.c', 'network.c',
     'nx_model.c', 'osd.c', 'params.c', 'screen_jpeg.c', 'shutter.c', 'status.c',
-    'ui_overlay.c', 'util.c', 'x11_capture.c'
+    'ui_overlay.c', 'ui_fb.c', 'util.c', 'x11_capture.c'
 )
 
 # jsimd_stub.c conflicts with the real dispatcher simd/arm/aarch32/jsimd.c

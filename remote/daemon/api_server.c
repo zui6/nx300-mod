@@ -162,6 +162,32 @@ static int query_int(struct http_message *hm, const char *name, int defval)
     }
     return defval;
 }
+
+static int query_ulong(struct http_message *hm, const char *name, unsigned long *out)
+{
+    const char *p = hm->query_string.p;
+    int len = (int) hm->query_string.len;
+    int nlen = (int) strlen(name);
+    int i;
+
+    for (i = 0; i + nlen < len; i++) {
+        if ((i == 0 || p[i - 1] == '&') &&
+            memcmp(p + i, name, nlen) == 0 && p[i + nlen] == '=') {
+            char tmp[32];
+            int j = 0;
+            const char *v = p + i + nlen + 1;
+            while (v + j < p + len && v[j] != '&' && j < (int) sizeof(tmp) - 1) {
+                tmp[j] = v[j];
+                j++;
+            }
+            tmp[j] = '\0';
+            if (j == 0) return 0;
+            *out = strtoul(tmp, NULL, 10);
+            return 1;
+        }
+    }
+    return 0;
+}
 /*
  * UI 层单独出图（网页叠加用）。UI 是静态的，不该每帧重发一遍——
  * 带 UI 的帧 49 KB、纯视频 31 KB，帧率就是被这点字节数除下来的。
@@ -336,6 +362,394 @@ static void send_ui_pair(struct mg_connection *nc, struct http_message *hm)
     free(rle);
 }
 
+/* ---- 增量 UI 补丁协议（NXP2） ----
+ * 响应头 16 字节：
+ *   "NXP2" | seq:u32le | flags:u32le(bit0=full) | nrects:u16le | rsv:u16le
+ * 每个矩形 16 字节头 + JPEG + PackBits alpha（逐行，解码仍按 w*h 顺序展开）：
+ *   x:u16le | y:u16le | w:u16le | h:u16le | jpeg_len:u32le | alpha_len:u32le
+ * nrects==0 表示自客户端 seq 以来没有变化（只回 16 字节头）。 */
+
+struct ui_patch_rect {
+    int x, y, w, h;
+};
+
+static unsigned long rle_row_size(const unsigned char *p, int n)
+{
+    int i = 0;
+    unsigned long out = 0;
+
+    while (i < n) {
+        int run = 1;
+        while (i + run < n && run < 128 && p[i + run] == p[i]) run++;
+        if (run >= 3) {
+            out += 2;
+            i += run;
+        } else {
+            int start = i;
+            i += run;
+            while (i < n && i - start < 128) {
+                run = 1;
+                while (i + run < n && run < 128 && p[i + run] == p[i]) run++;
+                if (run >= 3) break;
+                i += run;
+            }
+            out += 1 + (unsigned long) (i - start);
+        }
+    }
+    return out;
+}
+
+static unsigned char *rle_row_encode(const unsigned char *p, int n, unsigned char *dst)
+{
+    int i = 0;
+
+    while (i < n) {
+        int run = 1;
+        while (i + run < n && run < 128 && p[i + run] == p[i]) run++;
+        if (run >= 3) {
+            *dst++ = (unsigned char) (128 + run - 1);
+            *dst++ = p[i];
+            i += run;
+        } else {
+            int start = i;
+            i += run;
+            while (i < n && i - start < 128) {
+                run = 1;
+                while (i + run < n && run < 128 && p[i + run] == p[i]) run++;
+                if (run >= 3) break;
+                i += run;
+            }
+            *dst++ = (unsigned char) (i - start - 1);
+            memcpy(dst, p + start, (size_t) (i - start));
+            dst += i - start;
+        }
+    }
+    return dst;
+}
+
+static unsigned long alpha_rect_rle_size(const unsigned char *a, int full_w,
+                                         int x, int y, int w, int h)
+{
+    unsigned long out = 0;
+    int j;
+
+    for (j = 0; j < h; j++) {
+        out += rle_row_size(a + (size_t) (y + j) * full_w + x, w);
+    }
+    return out;
+}
+
+static unsigned long alpha_rect_rle_encode(const unsigned char *a, int full_w,
+                                           int x, int y, int w, int h,
+                                           unsigned char *dst)
+{
+    unsigned char *p = dst;
+    int j;
+
+    for (j = 0; j < h; j++) {
+        p = rle_row_encode(a + (size_t) (y + j) * full_w + x, w, p);
+    }
+    return (unsigned long) (p - dst);
+}
+
+static int buf_reserve(unsigned char **buf, size_t *cap, size_t need)
+{
+    size_t ncap;
+    unsigned char *n;
+
+    if (need <= *cap) return 0;
+    ncap = *cap ? *cap : 4096;
+    while (ncap < need) ncap *= 2;
+    n = (unsigned char *) realloc(*buf, ncap);
+    if (n == NULL) return -1;
+    *buf = n;
+    *cap = ncap;
+    return 0;
+}
+
+/* 把 pending 位图合并成矩形列表；变化面积过大或矩形过多时退回整屏 */
+static int ui_coalesce_pending(const unsigned char *bits,
+                               struct ui_patch_rect *out, int max)
+{
+    struct run { int x0, x1, y0, y1; } runs[160];
+    int nruns = 0, changed = 0, i, y, x;
+
+    for (i = 0; i < UI_OVERLAY_BLK_COUNT; i++) {
+        if (bits[i >> 3] & (1u << (i & 7))) changed++;
+    }
+    if (changed == 0) return 0;
+    if (changed * 2 >= UI_OVERLAY_BLK_COUNT) {
+        out[0].x = 0; out[0].y = 0;
+        out[0].w = UI_OVERLAY_OUT_W; out[0].h = UI_OVERLAY_OUT_H;
+        return 1;
+    }
+
+    for (y = 0; y < UI_OVERLAY_BLK_ROWS; y++) {
+        x = 0;
+        while (x < UI_OVERLAY_BLK_COLS) {
+            int x0, x1, k, merged = 0;
+
+            while (x < UI_OVERLAY_BLK_COLS) {
+                const int idx = y * UI_OVERLAY_BLK_COLS + x;
+                if (bits[idx >> 3] & (1u << (idx & 7))) break;
+                x++;
+            }
+            if (x >= UI_OVERLAY_BLK_COLS) break;
+            x0 = x;
+            while (x < UI_OVERLAY_BLK_COLS) {
+                const int idx = y * UI_OVERLAY_BLK_COLS + x;
+                if (!(bits[idx >> 3] & (1u << (idx & 7)))) break;
+                x++;
+            }
+            x1 = x;
+            for (k = 0; k < nruns; k++) {
+                if (runs[k].y1 == y - 1 && runs[k].x0 == x0 && runs[k].x1 == x1) {
+                    runs[k].y1 = y;
+                    merged = 1;
+                    break;
+                }
+            }
+            if (!merged && nruns < (int) (sizeof(runs) / sizeof(runs[0]))) {
+                runs[nruns].x0 = x0;
+                runs[nruns].x1 = x1;
+                runs[nruns].y0 = y;
+                runs[nruns].y1 = y;
+                nruns++;
+            }
+        }
+    }
+
+    if (nruns > max) {
+        out[0].x = 0; out[0].y = 0;
+        out[0].w = UI_OVERLAY_OUT_W; out[0].h = UI_OVERLAY_OUT_H;
+        return 1;
+    }
+    for (i = 0; i < nruns; i++) {
+        out[i].x = runs[i].x0 * UI_OVERLAY_BLK;
+        out[i].y = runs[i].y0 * UI_OVERLAY_BLK;
+        out[i].w = (runs[i].x1 - runs[i].x0) * UI_OVERLAY_BLK;
+        out[i].h = (runs[i].y1 - runs[i].y0 + 1) * UI_OVERLAY_BLK;
+    }
+    return nruns;
+}
+
+/* 把选定的矩形编码成一帧 NXP2。nrects 为 0 时只回 16 字节空头（保活/无变化）。 */
+static int ui_encode_frame(const unsigned char *nv12, const unsigned char *alpha,
+                           int w, int h, const struct ui_patch_rect *rects, int nrects,
+                           unsigned long seq, int full, int q,
+                           unsigned char **out, size_t *out_len)
+{
+    unsigned char *buf = NULL;
+    size_t cap = 0, len = 0;
+    unsigned char hdr[16];
+    int i;
+
+    memcpy(hdr, "NXP2", 4);
+    put_u32le(hdr + 4, seq);
+    put_u32le(hdr + 8, full ? 1u : 0u);
+    put_u16le(hdr + 12, (unsigned) nrects);
+    put_u16le(hdr + 14, 0);
+    if (buf_reserve(&buf, &cap, sizeof(hdr)) != 0) return -1;
+    memcpy(buf, hdr, sizeof(hdr));
+    len = sizeof(hdr);
+
+    for (i = 0; i < nrects; i++) {
+        const struct ui_patch_rect *r = &rects[i];
+        unsigned char *jpeg = NULL, *a_buf;
+        unsigned long jpeg_len = 0, a_len, a_cap;
+
+        if (jpeg_nv12_encode_rect(nv12, w, h, r->x, r->y, r->w, r->h, q,
+                                  &jpeg, &jpeg_len) != 0 || jpeg == NULL) {
+            free(buf);
+            return -1;
+        }
+        a_cap = alpha_rect_rle_size(alpha, w, r->x, r->y, r->w, r->h);
+        a_buf = (unsigned char *) malloc(a_cap + 16);
+        if (a_buf == NULL) { free(buf); return -1; }
+        a_len = alpha_rect_rle_encode(alpha, w, r->x, r->y, r->w, r->h, a_buf);
+        if (buf_reserve(&buf, &cap, len + 16 + (size_t) jpeg_len + (size_t) a_len) != 0) {
+            free(a_buf);
+            free(buf);
+            return -1;
+        }
+        put_u16le(buf + len, (unsigned) r->x);
+        put_u16le(buf + len + 2, (unsigned) r->y);
+        put_u16le(buf + len + 4, (unsigned) r->w);
+        put_u16le(buf + len + 6, (unsigned) r->h);
+        put_u32le(buf + len + 8, jpeg_len);
+        put_u32le(buf + len + 12, a_len);
+        len += 16;
+        memcpy(buf + len, jpeg, (size_t) jpeg_len);
+        len += (size_t) jpeg_len;
+        memcpy(buf + len, a_buf, (size_t) a_len);
+        len += (size_t) a_len;
+        free(a_buf);
+    }
+    *out = buf;
+    *out_len = len;
+    return 0;
+}
+
+static void send_ui_poll(struct mg_connection *nc, struct http_message *hm)
+{
+    unsigned char *nv12 = NULL, *alpha = NULL, *out = NULL;
+    size_t out_len = 0;
+    int w = 0, h = 0, q, i, nrects = 0, full = 0;
+    unsigned long seq_req = 0, seq_now;
+    struct ui_patch_rect rects[33];
+
+    if (!ui_overlay_fb_available()) {
+        mg_printf(nc, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+        return;
+    }
+    ui_overlay_fb_scan();
+    if (ui_overlay_get_nv12(&nv12, &alpha, &w, &h) != 0) {
+        mg_printf(nc, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n");
+        return;
+    }
+    q = query_int(hm, "q", 80);
+    if (q < 10) q = 10;
+    if (q > 95) q = 95;
+
+    seq_now = ui_overlay_fb_seq();
+    if (!query_ulong(hm, "seq", &seq_req) || seq_req == 0xFFFFFFFFUL) {
+        full = 1;
+    } else {
+        const unsigned char *bits = ui_overlay_fb_pending();
+        int any = 0;
+
+        for (i = 0; i < UI_OVERLAY_PENDING_BYTES; i++) {
+            if (bits[i]) { any = 1; break; }
+        }
+        if (any) {
+            nrects = ui_coalesce_pending(bits, rects, 32);
+            if (nrects <= 0) full = 1;
+        } else if (seq_req != seq_now) {
+            full = 1;
+        }
+    }
+    if (full) {
+        rects[0].x = 0; rects[0].y = 0;
+        rects[0].w = w; rects[0].h = h;
+        nrects = 1;
+    }
+
+    if (ui_encode_frame(nv12, alpha, w, h, rects, nrects, seq_now, full, q,
+                        &out, &out_len) != 0) {
+        mg_printf(nc, "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n");
+        return;
+    }
+    if (full || nrects > 0) ui_overlay_fb_pending_clear();
+    mg_printf(nc, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+                  "Cache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\n"
+                  "Content-Length: %lu\r\n\r\n", (unsigned long) out_len);
+    mg_send(nc, out, (int) out_len);
+    free(out);
+}
+
+/* ---- 长连接增量推流：/api/v1/liveview/ui_stream ----
+ * 与 ui_poll 同一种 NXP2 帧，但只建一次连接，daemon 扫到变化就推。
+ * 省掉每次轮询的 HTTP 往返（相机负载高时一次小请求也要 60~100ms）。
+ * 连接建立后先推一帧整屏快照；平时空闲 120ms 扫一次，输入后 35ms 扫一次
+ *（网页输入后调 /ui_boost 打开 2.5 秒的加速窗口）。没有变化时每 1 秒
+ * 发一个 16 字节空帧保活。 */
+static struct mg_connection *s_ui_stream_nc = NULL;
+static long long s_ui_stream_next_ms = 0;
+static long long s_ui_stream_last_ms = 0;
+static long long s_ui_boost_until = 0;
+static int s_ui_stream_initial = 0;
+#define UI_STREAM_IDLE_MS  150
+#define UI_STREAM_BOOST_MS 60
+#define UI_STREAM_BOOST_WINDOW_MS 2500
+
+static void ui_stream_start(struct mg_connection *nc)
+{
+    if (s_ui_stream_nc != NULL && s_ui_stream_nc != nc) {
+        s_ui_stream_nc->flags |= MG_F_CLOSE_IMMEDIATELY;
+    }
+    s_ui_stream_nc = nc;
+    s_ui_stream_initial = 1;
+    s_ui_stream_next_ms = 0;
+    mg_printf(nc, "HTTP/1.1 200 OK\r\n"
+                  "Content-Type: application/octet-stream\r\n"
+                  "Cache-Control: no-store\r\n"
+                  "Access-Control-Allow-Origin: *\r\n"
+                  "Transfer-Encoding: chunked\r\n\r\n");
+}
+
+static void ui_stream_send_empty(struct mg_connection *nc)
+{
+    unsigned char hdr[16];
+
+    memcpy(hdr, "NXP2", 4);
+    put_u32le(hdr + 4, ui_overlay_fb_seq());
+    put_u32le(hdr + 8, 0);
+    put_u16le(hdr + 12, 0);
+    put_u16le(hdr + 14, 0);
+    mg_send_http_chunk(nc, (const char *) hdr, sizeof(hdr));
+}
+
+static void ui_stream_poll(struct mg_connection *nc)
+{
+    const long long now = get_current_time();
+    unsigned char *nv12 = NULL, *alpha = NULL, *out = NULL;
+    size_t out_len = 0;
+    int w = 0, h = 0, q = 80;
+
+    if (s_ui_stream_next_ms != 0 && now < s_ui_stream_next_ms) return;
+    s_ui_stream_next_ms = now + ((now < s_ui_boost_until)
+                                 ? UI_STREAM_BOOST_MS : UI_STREAM_IDLE_MS);
+
+    if (!ui_overlay_fb_available()) {
+        nc->flags |= MG_F_CLOSE_IMMEDIATELY;
+        return;
+    }
+
+    if (s_ui_stream_initial) {
+        if (ui_overlay_fb_scan() < 0) { nc->flags |= MG_F_CLOSE_IMMEDIATELY; return; }
+        if (ui_overlay_get_nv12(&nv12, &alpha, &w, &h) != 0) return;
+        {
+            struct ui_patch_rect r;
+            r.x = 0; r.y = 0; r.w = w; r.h = h;
+            if (ui_encode_frame(nv12, alpha, w, h, &r, 1,
+                                ui_overlay_fb_seq(), 1, q, &out, &out_len) == 0) {
+                mg_send_http_chunk(nc, (const char *) out, (int) out_len);
+                free(out);
+                ui_overlay_fb_pending_clear();
+                s_ui_stream_initial = 0;
+                s_ui_stream_last_ms = now;
+            }
+        }
+        return;
+    }
+
+    /* 发送缓冲积压时不扫也不发，等客户端消费后再追最新状态 */
+    if (nc->send_mbuf.len >= 96 * 1024) return;
+
+    {
+        const int n = ui_overlay_fb_scan();
+        if (n > 0) {
+            struct ui_patch_rect rects[33];
+            const unsigned char *bits = ui_overlay_fb_pending();
+            const int nr = ui_coalesce_pending(bits, rects, 32);
+            if (nr > 0 && ui_overlay_get_nv12(&nv12, &alpha, &w, &h) == 0) {
+                const int isfull = (nr == 1 && rects[0].x == 0 && rects[0].y == 0 &&
+                                    rects[0].w == w && rects[0].h == h);
+                if (ui_encode_frame(nv12, alpha, w, h, rects, nr,
+                                    ui_overlay_fb_seq(), isfull, q, &out, &out_len) == 0) {
+                    mg_send_http_chunk(nc, (const char *) out, (int) out_len);
+                    free(out);
+                    ui_overlay_fb_pending_clear();
+                    s_ui_stream_last_ms = now;
+                }
+            }
+        } else if (n == 0 && now - s_ui_stream_last_ms >= 1000) {
+            ui_stream_send_empty(nc);
+            s_ui_stream_last_ms = now;
+        }
+    }
+}
+
 static void handle_liveview_api(struct mg_connection *nc,
                                 struct http_message *hm,
                                 struct mg_str *func)
@@ -376,6 +790,13 @@ static void handle_liveview_api(struct mg_connection *nc,
         send_ui_overlay(nc, hm, 1);
     } else if (mg_vcmp(func, "ui_pair") == 0) {
         send_ui_pair(nc, hm);
+    } else if (mg_vcmp(func, "ui_poll") == 0) {
+        send_ui_poll(nc, hm);
+    } else if (mg_vcmp(func, "ui_stream") == 0) {
+        ui_stream_start(nc);
+    } else if (mg_vcmp(func, "ui_boost") == 0) {
+        s_ui_boost_until = get_current_time() + UI_STREAM_BOOST_WINDOW_MS;
+        send_200(nc);
     } else {
         /* 未知接口必须回包，否则客户端会一直等（mongoose 单线程，会拖死其它请求） */
         mg_printf(nc, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
@@ -535,7 +956,15 @@ static const struct mg_str fields_prefix = MG_MK_STR("/api/v1/fields");
                        (const char *) &on, sizeof(on));
             break;
         }
+        case MG_EV_POLL:
+            if (nc == s_ui_stream_nc) {
+                ui_stream_poll(nc);
+            }
+            break;
         case MG_EV_CLOSE:
+            if (nc == s_ui_stream_nc) {
+                s_ui_stream_nc = NULL;
+            }
             print_log("CLOSE");
             break;
         case MG_EV_HTTP_REQUEST:

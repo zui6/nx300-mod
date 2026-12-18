@@ -28,6 +28,7 @@
 
 #include "ui_overlay.h"
 #include "x11_capture.h"
+#include "ui_fb.h"
 
 /* X 根窗口是 480x800 竖屏，传感器画面是 800x480：
  *     out(x, y) = in(行 = x, 列 = 479 - y) */
@@ -139,6 +140,238 @@ static int ensure_buffers(int w, int h)
     s_w = w;
     s_h = h;
     return 0;
+}
+
+/* ---- 直接 framebuffer 模式：块哈希找变化，只转换变化块 ----
+ * X server 不支持 DAMAGE/MIT-SHM，GetImage 每次要把 1.5MB 整屏走 socket；
+ * 直接读 UI 窗口内存后，16x16 块全屏哈希一次约 6~10ms，只有变化块才做换算。
+ * 失败（/dev/mem 不可用、寄存器异常）就退回 X11 路径。 */
+#define FB_BLK    UI_OVERLAY_BLK
+#define FB_COLS   UI_OVERLAY_BLK_COLS
+#define FB_ROWS   UI_OVERLAY_BLK_ROWS
+#define FB_GRID   UI_OVERLAY_BLK_COUNT
+
+static struct ui_fb s_fb;
+static int s_fb_state = 0;          /* 0=未尝试 1=可用 -1=不可用 */
+static int s_fb_bright = 0;         /* 1=按亮度判定 alpha（第 4 字节不可用） */
+static unsigned char s_fb_pending[UI_OVERLAY_PENDING_BYTES];
+static unsigned long s_fb_seq = 0;
+
+/* 采样判定第 4 字节是不是 24 位 X 的填充：只有 0/255 就退回亮度阈值 */
+static int fb_detect_bright(void)
+{
+    const size_t n = (size_t) UI_FB_WIDTH * UI_FB_HEIGHT;
+    const unsigned char *base = (const unsigned char *) s_fb.fb_map;
+    size_t i;
+
+    for (i = 0; i < n; i += 997) {
+        const int x = (int) (i % UI_FB_WIDTH);
+        const int y = (int) (i / UI_FB_WIDTH);
+        const unsigned char v = base[(size_t) y * s_fb.stride + (size_t) x * 4 + 3];
+        if (v != 0 && v != 255) return 0;
+    }
+    return 1;
+}
+
+static int fb_open_once(void)
+{
+    char err[160];
+
+    if (s_fb_state != 0) return s_fb_state == 1;
+    if (ui_fb_open(&s_fb, err, sizeof(err)) != UI_FB_OK) {
+        fprintf(stderr, "[ui] fb unavailable: %s\n", err[0] ? err : "?");
+        s_fb_state = -1;
+        return 0;
+    }
+    if (ensure_buffers(UI_DST_W, UI_DST_H) != 0) {
+        ui_fb_close(&s_fb);
+        s_fb_state = -1;
+        return 0;
+    }
+    s_fb_bright = fb_detect_bright();
+    s_fb_state = 1;
+    fprintf(stderr, "[ui] fb ready base=0x%x %dx%d alpha=%s\n",
+            s_fb.base_phys, s_fb.width, s_fb.height,
+            s_fb_bright ? "brightness" : "x11");
+    return 1;
+}
+
+/* 把一个 16x16 输出块从 framebuffer 转进 s_y/s_uv/s_a/s_blk。
+ * 坐标映射：out(x, y) = in(行 = x, 列 = 479 - y)。 */
+static void fb_convert_block(int ox0, int oy0)
+{
+    uint8_t tile[FB_BLK][FB_BLK][4];
+    uint8_t abuf[FB_BLK][FB_BLK];
+    const unsigned char *map = (const unsigned char *) s_fb.fb_map;
+    const int c_start = (UI_SRC_W - 1) - oy0 - (FB_BLK - 1);
+    const int bw = UI_DST_W >> 3;
+    int i, j, k;
+
+    for (i = 0; i < FB_BLK; i++) {
+        const unsigned char *row = map +
+            (size_t) (ox0 + i) * (size_t) s_fb.stride + (size_t) c_start * 4;
+        for (k = 0; k < FB_BLK; k++) {
+            j = FB_BLK - 1 - k;          /* 列递增 -> 输出 y 递减 */
+            tile[i][j][0] = row[k * 4 + 0];
+            tile[i][j][1] = row[k * 4 + 1];
+            tile[i][j][2] = row[k * 4 + 2];
+            tile[i][j][3] = row[k * 4 + 3];
+        }
+    }
+
+    for (j = 0; j < FB_BLK; j++) {
+        const int row = (oy0 + j) * UI_DST_W + ox0;
+        for (i = 0; i < FB_BLK; i++) {
+            unsigned char *p = tile[i][j];
+            const int b = p[0], g = p[1], r = p[2], raw = p[3];
+            const int a = s_fb_bright
+                ? ((r + g + b > UI_FALLBACK_THRESHOLD) ? 255 : 0) : raw;
+            int y = (77 * r + 150 * g + 29 * b) >> 8;
+
+            /* framebuffer 的 RGB 已经是预乘 alpha（实测半透明像素 R/G/B <= A），
+             * 不能再乘一次 alpha；全透明像素直接清 0（亮度兜底模式也是）。 */
+            if (!a) {
+                y = 0;
+                p[0] = p[1] = p[2] = 0;
+            }
+            s_y[row + i] = (unsigned char) clampi(y);
+            s_a[row + i] = (unsigned char) a;
+            abuf[j][i] = (unsigned char) a;
+        }
+    }
+
+    /* 重算这个块覆盖的 2x2 个 8 像素块掩码（合成时跳过空白块用） */
+    for (j = 0; j < 2; j++) {
+        for (i = 0; i < 2; i++) {
+            int any = 0, jj, ii;
+            for (jj = 0; jj < 8 && !any; jj++) {
+                for (ii = 0; ii < 8; ii++) {
+                    if (abuf[j * 8 + jj][i * 8 + ii]) { any = 1; break; }
+                }
+            }
+            s_blk[((oy0 >> 3) + j) * bw + ((ox0 >> 3) + i)] = (unsigned char) any;
+        }
+    }
+
+    /* 色度：每 2x2 一块，算法与 process_tile 一致（预乘、块内平均 alpha） */
+    for (j = 0; j < FB_BLK / 2; j++) {
+        const int sy0 = 2 * j;
+        for (i = 0; i < FB_BLK / 2; i++) {
+            const int sx0 = 2 * i;
+            const unsigned char *p;
+            int sr, sg, sb, ci;
+
+            p = tile[sx0][sy0];         sr = p[2]; sg = p[1]; sb = p[0];
+            p = tile[sx0 + 1][sy0];     sr += p[2]; sg += p[1]; sb += p[0];
+            p = tile[sx0][sy0 + 1];     sr += p[2]; sg += p[1]; sb += p[0];
+            p = tile[sx0 + 1][sy0 + 1]; sr += p[2]; sg += p[1]; sb += p[0];
+            sr >>= 2; sg >>= 2; sb >>= 2;
+
+            ci = (((oy0 >> 1) + j) * (UI_DST_W / 2) + ((ox0 >> 1) + i)) * 2;
+            /* RGB 已预乘 alpha，偏移量本身就带 alpha 权重，不再乘 sa */
+            s_uv[ci + 0] = (unsigned char) clampi(
+                128 + ((-43 * sr - 85 * sg + 128 * sb) >> 8));
+            s_uv[ci + 1] = (unsigned char) clampi(
+                128 + ((128 * sr - 107 * sg - 21 * sb) >> 8));
+        }
+    }
+}
+
+static void fb_convert_all(void)
+{
+    int by, bx;
+
+    for (by = 0; by < FB_ROWS; by++) {
+        for (bx = 0; bx < FB_COLS; bx++) {
+            fb_convert_block(bx * FB_BLK, by * FB_BLK);
+        }
+    }
+}
+
+int ui_overlay_fb_available(void)
+{
+    return fb_open_once();
+}
+
+int ui_overlay_fb_scan(void)
+{
+    const long long t0 = now_ms();
+    int n, i;
+
+    if (!fb_open_once()) return -1;
+
+    /* 显示窗口是双缓冲（0xdf300000 / 0xdf480000 来回翻），每次扫描跟随当前
+     * 显示中的那块。两块映射都缓存着，基线哈希不重置，所以翻页后仍然只报
+     * 内容真正变化的块（而不是整屏重传）。 */
+    {
+        char ferr[96];
+        const int fol = ui_fb_follow(&s_fb, ferr, sizeof(ferr));
+        if (fol < 0) {
+            fprintf(stderr, "[ui] fb follow failed: %s\n", ferr);
+            return -1;
+        }
+        if (fol == 1) {
+            /* 只在真正切换缓冲时打印一次；注意别刷屏 */
+            static uint32_t last_logged;
+            if (s_fb.base_phys != last_logged) {
+                last_logged = s_fb.base_phys;
+                fprintf(stderr, "[ui] fb base -> 0x%x\n", s_fb.base_phys);
+            }
+        }
+    }
+
+    if (!s_valid) {
+        if (ensure_buffers(UI_DST_W, UI_DST_H) != 0) return -1;
+        if (ui_fb_hash_init(&s_fb) != UI_FB_OK) return -1;
+        fb_convert_all();
+        s_valid = 1;
+        s_dirty = 0;
+        s_stamp = now_ms();
+        s_version++;
+        s_fb_seq++;
+        memset(s_fb_pending, 0, sizeof(s_fb_pending));
+        fprintf(stderr, "[ui] fb full %dx%d in %lld ms (alpha=%s)\n",
+                UI_DST_W, UI_DST_H, s_stamp - t0,
+                s_fb_bright ? "brightness" : "x11");
+        return 0;
+    }
+
+    n = ui_fb_hash_refresh(&s_fb);
+    if (n < 0) return -1;
+    if (n > 0) {
+        const uint16_t *list = ui_fb_changed_list(&s_fb);
+        for (i = 0; i < n; i++) {
+            const int blk = (int) list[i];
+            const int ibx = blk % UI_FB_COLS;     /* 输入列块 -> 输出 y 块 */
+            const int iby = blk / UI_FB_COLS;     /* 输入行块 -> 输出 x 块 */
+            const int obx = iby;
+            const int oby = (UI_FB_COLS - 1) - ibx;
+            const int idx = oby * FB_COLS + obx;
+
+            fb_convert_block(obx * FB_BLK, oby * FB_BLK);
+            s_fb_pending[idx >> 3] |= (unsigned char) (1u << (idx & 7));
+        }
+        s_version++;
+        s_fb_seq++;
+        s_dirty = 0;
+    }
+    s_stamp = now_ms();
+    return n;
+}
+
+unsigned long ui_overlay_fb_seq(void)
+{
+    return s_fb_seq;
+}
+
+const unsigned char *ui_overlay_fb_pending(void)
+{
+    return s_fb_pending;
+}
+
+void ui_overlay_fb_pending_clear(void)
+{
+    memset(s_fb_pending, 0, sizeof(s_fb_pending));
 }
 
 /*
@@ -351,6 +584,14 @@ int ui_overlay_prepare(int min_interval_ms)
 
     if (min_interval_ms < UI_OVERLAY_MIN_INTERVAL_MS) {
         min_interval_ms = UI_OVERLAY_MIN_INTERVAL_MS;
+    }
+    /* 优先走直接 framebuffer：不再每次整屏 GetImage。
+     * 只有首次、被 invalidate 标记过、或超过间隔时才扫描；变化块才会被换算。 */
+    if (fb_open_once()) {
+        if (!s_valid || s_dirty || s_stamp == 0 || now - s_stamp >= min_interval_ms) {
+            if (ui_overlay_fb_scan() != 0 && !s_valid) return -1;
+        }
+        return s_valid ? 0 : -1;
     }
     /* 周期性刷新：UI 里的直方图、曝光读数会自己变，不能只在按键后才抓。
      * 间隔由调用方给，下限 UI_OVERLAY_MIN_INTERVAL_MS；

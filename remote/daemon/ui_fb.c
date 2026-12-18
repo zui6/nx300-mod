@@ -219,7 +219,7 @@ int ui_fb_open(struct ui_fb *fb, char *err, size_t errlen)
 {
     int rc, fd;
     size_t page, map_len;
-    void *map;
+    void *map, *rmap;
 
     if (fb == NULL) {
         set_err(err, errlen, "fb is NULL");
@@ -238,16 +238,27 @@ int ui_fb_open(struct ui_fb *fb, char *err, size_t errlen)
         set_err(err, errlen, "open(%s) failed: %s", UI_FB_DEV_MEM, strerror(errno));
         return UI_FB_ERR_OPEN;
     }
+    rmap = mmap(NULL, UI_FB_REG_LEN, PROT_READ, MAP_SHARED, fd,
+                (off_t) (uint64_t) UI_FB_REG_PHYS);
+    if (rmap == MAP_FAILED) {
+        set_err(err, errlen, "mmap(regs 0x%08x) failed: %s",
+                UI_FB_REG_PHYS, strerror(errno));
+        close(fd);
+        return UI_FB_ERR_MMAP;
+    }
     map = mmap(NULL, map_len, PROT_READ, MAP_SHARED, fd,
                (off_t) (uint64_t) fb->regs.base);
     if (map == MAP_FAILED) {
         set_err(err, errlen, "mmap(fb 0x%08x len %lu) failed: %s",
                 fb->regs.base, (unsigned long) map_len, strerror(errno));
+        munmap(rmap, UI_FB_REG_LEN);
         close(fd);
         return UI_FB_ERR_MMAP;
     }
     close(fd);
 
+    fb->reg_map = rmap;
+    fb->reg_map_len = UI_FB_REG_LEN;
     fb->fb_map = map;
     fb->fb_map_len = map_len;
     fb->base_phys = fb->regs.base;
@@ -257,56 +268,125 @@ int ui_fb_open(struct ui_fb *fb, char *err, size_t errlen)
     return UI_FB_OK;
 }
 
+int ui_fb_follow(struct ui_fb *fb, char *err, size_t errlen)
+{
+    uint32_t base;
+    size_t page, map_len;
+    void *map;
+    int fd, rc;
+
+    if (fb == NULL || fb->reg_map == NULL || fb->fb_map == NULL) {
+        set_err(err, errlen, "ui_fb_follow: not open");
+        return UI_FB_ERR_ARG;
+    }
+    base = rd32le_v((const volatile uint8_t *) fb->reg_map + UI_FB_REG_BASE_OFF);
+    if (base == fb->base_phys) return 0;
+
+    /* 显示控制器双缓冲：0xdf300000 / 0xdf480000 来回翻。两块的映射都留着，
+     * 只切换指针；哈希基线不重置（基线是上一帧内容，换了缓冲也能按内容差分）。 */
+    if (fb->alt_map != NULL && base == fb->alt_base) {
+        void *tm = fb->fb_map;
+        size_t tl = fb->fb_map_len;
+        uint32_t tb = fb->base_phys;
+
+        fb->fb_map = fb->alt_map;
+        fb->fb_map_len = fb->alt_map_len;
+        fb->base_phys = fb->alt_base;
+        fb->alt_map = tm;
+        fb->alt_map_len = tl;
+        fb->alt_base = tb;
+        return 1;
+    }
+
+    rc = validate_base(base, err, errlen);
+    if (rc != UI_FB_OK) return rc;
+
+    page = page_size();
+    map_len = ((size_t) UI_FB_SIZE + page - 1u) / page * page;
+    fd = open(UI_FB_DEV_MEM, O_RDONLY);
+    if (fd < 0) {
+        set_err(err, errlen, "open(%s) failed: %s", UI_FB_DEV_MEM, strerror(errno));
+        return UI_FB_ERR_OPEN;
+    }
+    map = mmap(NULL, map_len, PROT_READ, MAP_SHARED, fd, (off_t) (uint64_t) base);
+    close(fd);
+    if (map == MAP_FAILED) {
+        set_err(err, errlen, "mmap(new fb 0x%08x) failed: %s", base, strerror(errno));
+        return UI_FB_ERR_MMAP;
+    }
+
+    /* 新地址：把当前映射降级为 alt（用于来回切），旧的 alt 释放 */
+    if (fb->alt_map != NULL) {
+        munmap(fb->alt_map, fb->alt_map_len);
+    }
+    fb->alt_map = fb->fb_map;
+    fb->alt_map_len = fb->fb_map_len;
+    fb->alt_base = fb->base_phys;
+    fb->fb_map = map;
+    fb->fb_map_len = map_len;
+    fb->base_phys = base;
+    return 1;
+}
+
 void ui_fb_close(struct ui_fb *fb)
 {
     if (fb == NULL) return;
     if (fb->fb_map != NULL && fb->fb_map != MAP_FAILED) {
         munmap(fb->fb_map, fb->fb_map_len);
     }
+    if (fb->alt_map != NULL && fb->alt_map != MAP_FAILED) {
+        munmap(fb->alt_map, fb->alt_map_len);
+    }
+    if (fb->reg_map != NULL && fb->reg_map != MAP_FAILED) {
+        munmap(fb->reg_map, fb->reg_map_len);
+    }
+    fb->reg_map = NULL;
+    fb->reg_map_len = 0;
     fb->fb_map = NULL;
     fb->fb_map_len = 0;
+    fb->alt_map = NULL;
+    fb->alt_map_len = 0;
+    fb->alt_base = 0;
     fb->base_phys = 0;
     fb->has_prev = 0;
     fb->n_changed = 0;
 }
 
-/* ---- 分块哈希：FNV-1a 32 位，按行读到 320B 小栈缓冲，避免大 memcpy 峰值 ---- */
+/* ---- 分块哈希：32 位字混合（不再逐字节乘 FNV，实测快约 4~8 倍） ---- */
 
-#define UI_FB_FNV_OFFSET 2166136261u
-#define UI_FB_FNV_PRIME  16777619u
-
-static uint32_t block_hash(const struct ui_fb *fb, int blk, uint8_t *rowbuf)
+static uint32_t block_hash(const struct ui_fb *fb, int blk)
 {
     const int bx = blk % UI_FB_COLS;
     const int by = blk / UI_FB_COLS;
-    const uint8_t *base = (const uint8_t *) fb->fb_map +
-                          (size_t) by * UI_FB_BLK_H * (size_t) fb->stride +
-                          (size_t) bx * UI_FB_BLK_W * UI_FB_BPP;
-    uint32_t h = UI_FB_FNV_OFFSET;
-    int r, i;
+    const volatile uint8_t *base = (const volatile uint8_t *) fb->fb_map +
+                                   (size_t) by * UI_FB_BLK_H * (size_t) fb->stride +
+                                   (size_t) bx * UI_FB_BLK_W * UI_FB_BPP;
+    uint32_t rowbuf[UI_FB_BLK_W];
+    uint32_t a = 0x811c9dc5u, b = 0x9e3779b9u;
+    int r, c;
 
     for (r = 0; r < UI_FB_BLK_H; r++) {
         /* volatile：X 可能同时在写这块物理内存，强制每次都真的从映射内存读 */
         const volatile uint8_t *src =
             (const volatile uint8_t *) (base + (size_t) r * (size_t) fb->stride);
         memcpy(rowbuf, (const void *) src, UI_FB_BLK_W * UI_FB_BPP);
-        for (i = 0; i < UI_FB_BLK_W * UI_FB_BPP; i++) {
-            h ^= rowbuf[i];
-            h *= UI_FB_FNV_PRIME;
+        for (c = 0; c < UI_FB_BLK_W; c++) {
+            const uint32_t w = rowbuf[c];
+            a += w;
+            b = ((b << 7) | (b >> 25)) ^ w;
         }
     }
-    return h;
+    return a ^ (b * 2654435761u);
 }
 
 int ui_fb_hash_init(struct ui_fb *fb)
 {
-    uint8_t rowbuf[UI_FB_BLK_W * UI_FB_BPP];
     int i;
 
     if (fb == NULL || fb->fb_map == NULL) return UI_FB_ERR_ARG;
 
     for (i = 0; i < UI_FB_NUM_BLOCKS; i++) {
-        fb->hashes[i] = block_hash(fb, i, rowbuf);
+        fb->hashes[i] = block_hash(fb, i);
     }
     memset(fb->changed_bits, 0, sizeof(fb->changed_bits));
     memset(fb->changed_list, 0, sizeof(fb->changed_list));
@@ -317,7 +397,6 @@ int ui_fb_hash_init(struct ui_fb *fb)
 
 int ui_fb_hash_refresh(struct ui_fb *fb)
 {
-    uint8_t rowbuf[UI_FB_BLK_W * UI_FB_BPP];
     int i, n = 0;
 
     if (fb == NULL || fb->fb_map == NULL) return UI_FB_ERR_ARG;
@@ -328,11 +407,11 @@ int ui_fb_hash_refresh(struct ui_fb *fb)
 
     memset(fb->changed_bits, 0, sizeof(fb->changed_bits));
     for (i = 0; i < UI_FB_NUM_BLOCKS; i++) {
-        const uint32_t h = block_hash(fb, i, rowbuf);
+        const uint32_t h = block_hash(fb, i);
         if (h != fb->hashes[i]) {
             fb->hashes[i] = h;
             fb->changed_bits[i >> 3] |= (uint8_t) (1u << (i & 7));
-            fb->changed_list[n++] = (uint8_t) i;
+            fb->changed_list[n++] = (uint16_t) i;
         }
     }
     fb->n_changed = n;
@@ -355,7 +434,7 @@ const uint8_t *ui_fb_changed_bitmap(const struct ui_fb *fb)
     return (fb != NULL) ? fb->changed_bits : NULL;
 }
 
-const uint8_t *ui_fb_changed_list(const struct ui_fb *fb)
+const uint16_t *ui_fb_changed_list(const struct ui_fb *fb)
 {
     return (fb != NULL) ? fb->changed_list : NULL;
 }
