@@ -119,9 +119,11 @@ ViewFinder.prototype.init = function () {
                     self.controller.liveView.setHide();
                 } else if (clickedIndex == 3) {
                     self.controller.osd.start();
+                    self.setOsdVisible(true);
                 } else if (clickedIndex == 4) {
                     self.controller.osd.stop();
                     self.controller.osd.setHide();
+                    self.setOsdVisible(false);
                 } else if (clickedIndex == 5) {
                     self.controller.controlLcd('on');
                 } else if (clickedIndex == 6) {
@@ -252,6 +254,37 @@ ViewFinder.prototype.addOsdCanvas = function (canvas) {
     this.canvasContainer.append(canvas);
 }
 
+/* OSD ON/OFF: the MJPEG view carries the camera UI on its own overlay layers
+   (uiMask/uiRgb) fed by :8082, so OSD OFF must hide those layers and drop the
+   ui_stream connection instead of only stopping the old OSD polling canvas.
+   The OSD canvas itself stays in place (transparent) for touch/shutter. */
+ViewFinder.prototype.setOsdVisible = function (visible) {
+    this.osdEnabled = !!visible;
+    if (!this.mjpegImg || !this.uiMask) return;
+    if (visible) {
+        this.afCanvas.show();
+        if (this.uiPaused) {
+            this.uiPaused = false;
+            this.startUiOverlay(this.uiOverlayBase);
+        }
+    } else {
+        this.uiPaused = true;
+        /* Let the old OSD polling carry the UI again if :8082 is unreachable
+           when OSD is switched back on; activateOverlay() stops it once a
+           frame from :8082 lands. */
+        if (this.controller.osd) {
+            this.controller.osd.streamHasUi = false;
+        }
+        if (this.stopUiOverlay) this.stopUiOverlay();
+        this.uiMask.hide();
+        this.uiRgb.hide();
+        this.uiMaskCtx.clearRect(0, 0, 800, 480);
+        this.uiRgbCtx.clearRect(0, 0, 800, 480);
+        this.afCanvas.hide();
+        this.afCtx.clearRect(0, 0, 800, 480);
+    }
+}
+
 ViewFinder.prototype.addLiveViewCanvas = function (canvas) {
     this.canvasContainer.append(canvas);
     if (this.addMjpegView()) {
@@ -290,6 +323,8 @@ ViewFinder.prototype.addMjpegView = function () {
     var host = document.location.hostname;
     var urlPlain = 'http://' + host + ':8081/?scale=1';
     var urlOverlay = 'http://' + host + ':8082/api/v1/liveview/';
+    this.osdEnabled = this.controller.settings.getOsd() != 'hide';
+    this.uiOverlayBase = urlOverlay;
     /* plus-lighter is the exact additive blend; older engines fall back to
        screen, which is slightly brighter over mid-tones but still readable. */
     var addBlend = (window.CSS && CSS.supports &&
@@ -349,9 +384,16 @@ ViewFinder.prototype.addMjpegView = function () {
         .addClass('nx300-af');
     this.afCtx = this.afCanvas[0].getContext('2d');
     this.canvasContainer.append(this.afCanvas);
+    if (!this.osdEnabled) this.afCanvas.hide();
     this.startAfOverlay();
 
-    this.startUiOverlay(urlOverlay);
+    if (this.osdEnabled) {
+        this.uiPaused = false;
+        this.startUiOverlay(urlOverlay);
+    } else {
+        /* Saved OSD:OFF — do not connect ui_stream or show the UI layers. */
+        this.uiPaused = true;
+    }
     return true;
 }
 
@@ -382,6 +424,7 @@ ViewFinder.prototype.startAfOverlay = function () {
 
     function drawBox(params) {
         clearBox();
+        if (!self.osdEnabled) return;
         if (!params) return;
         if (params.af_area !== 0 && params.touch_af !== 2) return;
         var ax = params.af_x, ay = params.af_y;
@@ -442,7 +485,7 @@ ViewFinder.prototype.startAfOverlay = function () {
     function poll() {
         timer = null;
         if (destroyed) return;
-        if (!viewfinderVisible()) {
+        if (!self.osdEnabled || !viewfinderVisible()) {
             clearBox();
             schedule(AF_POLL_MS);
             return;
@@ -626,7 +669,7 @@ ViewFinder.prototype.startUiOverlay = function (base) {
         function onImage() {
             remaining--;
             if (remaining > 0) return;
-            if (failed) {
+            if (failed || stopped || !self.osdEnabled) {
                 for (k = 0; k < patches.length; k++) {
                     if (patches[k].url) URL.revokeObjectURL(patches[k].url);
                 }
@@ -852,7 +895,7 @@ ViewFinder.prototype.startUiOverlay = function (base) {
                 var url = URL.createObjectURL(image);
                 var img = new Image();
                 img.onload = function () {
-                    if (!stopped) {
+                    if (!stopped && self.osdEnabled) {
                         self.uiRgbCtx.drawImage(img, 0, 0);
                         self.uiRgb.show();
                         self.uiMask.show();

@@ -311,6 +311,7 @@ Osd.prototype.getData = function () {
 }
 
 Osd.prototype.start = function () {
+    this.controller.settings.setOsd('show');
     if (this.streamHasUi) {
         /* MJPEG 流里已经带相机 UI（服务端合成），再轮询只会白占相机 CPU。
            画布要留着：点按对焦 / 双击拍照都挂在它上面。 */
@@ -325,7 +326,6 @@ Osd.prototype.start = function () {
             this.getData();
         }
     }
-    this.controller.settings.setOsd('show');
 }
 
 Osd.prototype.stop = function () {
