@@ -8,11 +8,11 @@
  *   identity = coord * 1023 / 8; mixed = (identity*(100-s) + value*s + 50) / 100.
  *
  * P2 performance form: qv_blend_table() expands the blended 9^3 nodes into 512
- * cell records (8^3 cells), each holding the 8 cell corners for one channel
- * contiguously (8 x u16 = 16 bytes, 16-byte aligned):
+ * cell records (8^3 cells) per channel: cell[channel][cell][corner] (channel
+ * major), each cell holds its 8 u16 corners contiguously (16-byte aligned):
  *   [000,001,010,011,100,101,110,111]
- * This lets the ARM NEON path load all 8 corners of one channel with a single
- * 128-bit VLD1 and perform the 7 trilinear lerps with 4-lane 16-bit Q15
+ * This lets the ARM NEON path load all 8 corners of a channel with a single
+ * 128-bit VLD1 and perform the 7 trilinear lerps with 8-lane 16-bit Q15
  * multiplies (VQRDMULH.S16).  The portable scalar path uses the same cell
  * data and identical Q15 rounding, so ARM NEON and the host reference are
  * byte-identical.
@@ -63,9 +63,12 @@ enum qv_skip_reason {
 typedef qv_u32 (*qv_clock_fn)(void); /* monotonic milliseconds, may be 0 */
 
 /* 512 cells x 3 channels x 8 corners of 10-bit blended values (24,576 B,
- * same size as the v2 table).  Keeping 10-bit values avoids per-pixel u8->u16
- * widening; the 8-bit table variant was measured slower in qemu (93.7 ms vs
- * 90.95 ms) despite halving blob data to 40 KiB. */
+ * same size as the v2 table).  Channel-major layout t->cell[ch][cell][corner]
+ * keeps each channel plane at a fixed 16-byte-stride address (base + cell*16),
+ * which the ARM NEON kernel turns into one add per pixel per channel with no
+ * pointer spill.  Keeping 10-bit values avoids per-pixel u8->u16 widening;
+ * the 8-bit table variant was measured slower in qemu (93.7 ms vs 90.95 ms)
+ * despite halving blob data to 40 KiB. */
 struct qv_table {
     qv_u16 cell[3][QV_CELLS][8] __attribute__((aligned(16)));
 };
@@ -362,17 +365,11 @@ static int qv_process_image(const struct qv_table *t, qv_u8 *base,
 }
 
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
-/* ---- 4-pixel (2x2 block) NEON in-place kernel ---------------------------
- * Processes all four pixels of a 2x2 block in parallel in 4-lane 16-bit
- * vectors.  Cell layout stays the native 9^3 grid: 512 cells x 8 corners x 3
- * channels, u16 0..1023.  Each pixel's 8-corner cell is loaded as one Q
- * register; a 4x8 u16 transpose (2 VTRN + 2 VZIP) yields the 8 corner vectors
- * across the four pixels, then the usual 7 Q15 lerps run on 4 lanes at once.
- * Arithmetic order and rounding match qv_cell_channel_scalar() exactly. */
 /* ---- 8-pixel (two adjacent 2x2 blocks) Q-register helpers ------------- */
 static int16x8_t qv_lerp8_neon(int16x8_t a, int16x8_t b, int16x8_t f) {
     return vaddq_s16(a, vqrdmulhq_s16(vsubq_s16(b, a), f));
 }
+/* Join the low or high four u16 lanes of two registers into one vector. */
 static int16x8_t qv_join_lo(uint16x8_t x, uint16x8_t y) {
     return vcombine_s16(vreinterpret_s16_u16(vget_low_u16(x)),
                         vreinterpret_s16_u16(vget_low_u16(y)));
@@ -413,6 +410,10 @@ static void qv_rgb2yuv8_neon(uint16x8_t R, uint16x8_t G, uint16x8_t B,
     vt = vqaddq_s16(vt, c128s);
     *V = vaddq_u16(vreinterpretq_u16_s16(vshrq_n_s16(vt, 8)), vdupq_n_u16(128));
 }
+/* Trilinear sample of one channel for 8 pixels.  Each pixel's cell is loaded
+ * as one Q register (8 corners), a 4x8 u16 transpose per 4-pixel half plus a
+ * join yields the 8 corner vectors across the pixels, then the 7 Q15 lerps
+ * run on 8 lanes at once.  Same order/rounding as qv_cell_channel_scalar(). */
 static int16x8_t qv_interp8_neon(const qv_u16 *c0, const qv_u16 *c1,
                                  const qv_u16 *c2, const qv_u16 *c3,
                                  const qv_u16 *c4, const qv_u16 *c5,

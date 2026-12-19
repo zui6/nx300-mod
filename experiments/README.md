@@ -13,7 +13,7 @@
 
 | 目录 | 内容 | 当前状态 |
 |---|---|---|
-| `qview/` | QView 拍后快速预览软 3D LUT：CPU 内核（原生 9³ 表）、blob、ptrace loader、PC/guard/ASan 测试、P1/P2/P2b 记录与 1–4 轮优化 | 功能 P1/P2 通过；v2 实测 3:2 286ms / 16:9 268ms / 1:1 136ms；v4（8px Q）离线 qemu 76ms，预计实机 ~230–240ms，**未达 150ms**，v3/v4 尚未上机；安全加固：仅接受 `bid=8`、`gh` 偶数、UV/画布边界 |
+| `qview/` | QView 拍后快速预览软 3D LUT：CPU 内核（原生 9³ 表）、blob、ptrace loader、PC/guard/ASan 测试、P1/P2/P2b 实测与 1–5 轮优化 | 功能 P1/P2 通过；v2 实测 3:2 286ms / 16:9 268ms / 1:1 136ms；**v4（8px Q）实机 3:2 226ms**（qemu 76ms，实机/指令数近似线性）；v5 变体（cell-major/向量 offsets/2B 写）指令数均 ≥397（不如 v4 387），已回退；**v6 = v4 内核 + 线程 `cpu_ms` 诊断**（loader `e5f7f2b5…` / blob `0fa04d83…`，tag 3748385157）待相机有电上机；**未达 150ms**；安全加固：仅接受 `bid=8`、`gh` 偶数、UV/画布边界；上机触发用 `/usr/bin/st key`（daemon inject 无效） |
 | `shutter-limit/` | 快门上限（`CAeInfoIF::calcTvMaxCapture`，libiq GOT `+0x3c08cc` → blob）+ 构建/测试/上机脚本 | `apply 0`（pass-through：call_count 139→382、last_result=last_stock=200）与 `apply 5`（last_result=159、capped=154、停窗 ~0.23s）实测成功，`restore` 恢复原厂；未做产品化接入 |
 | `m-mode/` | M 档远程曝光调参：prefman 路线、UI 写入路径逆向（`UI_Set_Value`/`UI_Set_Attributes` 真实下发链）、映射表、`mmode_inject` 草稿与上机记录 | 只读探针/dry-run 全一致（`mode_3f0=5`、ISO `0x4df648/0x4df64c`、Av/Tv/EV `0x4df5c4`）；prefman 单写无效；真实按键改 ISO 成对同步但曾致卡死；`mmode_inject --iso 1600 --confirm` attach 后 90s 无响应→看门狗重启 + SD 卡 exFAT 损坏，**注入方案已冻结** |
 | `p2-lens-dial/` | 手动镜头无镜头释放（prefman `0x30c`）适配脚本 + 拨盘锁定 X11（keymap 67..76）只读/on/off 与部署/回滚脚本 | 手动镜头 `enable→readback=verified(1)→disable(0)` 成功；拨盘 `off` 解锁成功、`.state/fw-mode-lock` 备份并改 0（SD 损坏后需修复确认） |

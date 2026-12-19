@@ -16,7 +16,7 @@ set -e
 BASE=/home/zui/nx300build
 HERE=${HERE:-$BASE/qview-draft}
 OUT=${OUT:-$HERE/out}
-ZIG=${ZIG:-$BASE/zigwheel/ziglang/zig}
+ZIG=${ZIG:-$BASE/tear-fix/zigwheel/ziglang/zig}
 LIBC=${LIBC:-$BASE/sysroot/lib/libc-2.13.so}
 TABLE=${TABLE:-$HERE/testdata/table.d4lut}
 mkdir -p "$OUT/blob"

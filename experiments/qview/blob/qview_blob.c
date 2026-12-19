@@ -70,7 +70,7 @@ typedef char qv_stamp_size_check[sizeof(struct file_stamp) == 104 ? 1 : -1];
 struct qview_state {
     volatile u32 busy;
     u32 frames, applied, skipped, errors, timeouts, log_lines, log_suppressed;
-    u32 last_why, last_ms;
+    u32 last_why, last_ms, last_cpu_ms;
     /* selection cache */
     u32 sel_valid, sel_gen, sel_strength, sel_reads, sel_hits;
     struct file_stamp sel_stamp;
@@ -126,6 +126,16 @@ static u32 qv_now_ms(void) {
     struct { int sec, usec; } tv;
     if (sys3(78, (int)&tv, 0, 0) < 0) return 0;
     u64 ms = (u64)(u32)tv.sec * 1000ULL + (u64)((u32)tv.usec / 1000U);
+    return (u32)ms;
+}
+
+/* Per-thread CPU clock: ARM EABI __NR_clock_gettime=263, clockid
+ * CLOCK_THREAD_CPUTIME_ID=3.  Logged next to the wall ms so a run can be
+ * attributed to real compute vs. preemption by other threads. */
+static u32 qv_thread_cpu_ms(void) {
+    struct { int sec, nsec; } ts;
+    if (sys3(263, 3, (int)&ts, 0) < 0) return 0;
+    u64 ms = (u64)(u32)ts.sec * 1000ULL + (u64)((u32)ts.nsec / 1000000U);
     return (u32)ms;
 }
 
@@ -621,6 +631,7 @@ static void log_lut(u32 tid, const struct qview_view *v, int ok, const char *bad
     p = sapp(p, ",\"skipped\":"); p = snum(p, s->skipped);
     p = sapp(p, ",\"timeouts\":"); p = snum(p, s->timeouts);
     p = sapp(p, ",\"ms\":"); p = snum(p, s->last_ms);
+    p = sapp(p, ",\"cpu_ms\":"); p = snum(p, s->last_cpu_ms);
     p = sapp(p, ",\"why\":"); p = snum(p, s->last_why);
     p = sapp(p, ",\"gen\":"); p = snum(p, s->sel_gen);
     p = sapp(p, ",\"strength\":"); p = snum(p, s->sel_strength);
@@ -664,6 +675,7 @@ static void qview_handle(u32 image) {
         return;
     }
     u32 start = qv_now_ms();
+    u32 cpu_start = qv_thread_cpu_ms();
     int ok = 0; const char *reason = "nosel";
     if (!load_selection_and_table()) {
         reason = "selection-table";
@@ -683,6 +695,7 @@ static void qview_handle(u32 image) {
         else { reason = "bounds"; }
     }
     s->last_ms = qv_now_ms() - start;
+    s->last_cpu_ms = qv_thread_cpu_ms() - cpu_start;
     if (ok) s->applied++; else s->skipped++;
     qv_unlock(&s->busy);
     log_lut(tid, &v, ok, reason);

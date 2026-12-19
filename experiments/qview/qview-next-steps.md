@@ -570,3 +570,53 @@ sh /tmp/qview/camera_p1.sh restore
 | `CCapImage` getter 偏移 | 见 §0 第 2 条 | `getGWidth 0x158e4c`、`getGHeight 0x158e74`、`getWidth 0x15e200`、`getHeight 0x15e228`、`getOffsetX 0x15e250`、`getOffsetY 0x15e278`、`getImageFormat 0x15e2a0`、`getYccFormat 0x158ec4`、`getYccPackType 0x197da8`、`getBuffer 0x15e390`；`CCapBuffer`: `getAddressType 0x158df8`、`getTopAddress 0x1596a4`、`getTopVirtAddress 0x159758`、`getBufferId 0x1fea0c` |
 | 选择文件 | `/var/run/nx300m-lut-selection` | `<代次> <root>/looks/<look>/table.d4lut [0-100]` |
 | 原厂样本 sha256 | `libcapture c8daff58…059030f2`、`libc-2.13 a3605b6e…d284bb13`、`app 05fe6c9e…fbe8f78` | 见 `loader/qview_stock.h` |
+
+---
+
+## 10. 第五轮：v4 实机测量、v5 变体实验与 v6（cpu_ms 诊断，2026-12-19 夜）
+
+### 10.1 上机结论与工具发现
+
+- **v4 实机实测（3:2 720×480，单拍 1 帧，tid=282，bid=8，无 timeout）**：`ms=226`（v2 同场景 286 ms，**-21%**；qemu 75.7–76.6 ms → 实机/qemu ≈ 2.95×，与 v2 的 2.97× 一致）。
+- **缩放规律**：v2（248 条/4px 块，62 条/px）→ 286 ms；v4（387 条/8px，48.4 条/px）→ 226 ms。**实机耗时与热循环指令数近似线性（≈13.5 ns/指令 ≈ 9.5 cycles@700MHz）**。这解释了 qemu 只能做相对参考，也说明降低指令数是唯一杠杆；同时尚未排除“被抢占/nice 份额”占比（下一节诊断）。
+- **上机触发方式（重要）**：daemon 的 `/api/v1/input/inject?keydown=Super_L` 返回 200 但**无效**（OSD 不变、不拍照）；`/usr/bin/st key push|release|click s1|s2`（原厂 XTest 工具，需 `DISPLAY=:0`）**有效**——21:49–21:50 成功拍摄 SAM_0744/0745 并触发 v4 QView 日志。半按 s1 **不会改变 :8082 ui_pair 画面**（不能当注入生效判据）。
+- **SD 卡仍损坏**：`/mnt/mmc/nx300m-mod` 等大量目录丢失（`ls` 报 No such file，dmesg `FAT_cache_get buf_bh is null`），`:8781` 未起；`autoexec.sh`（md5 `00d2f73e…`）、`nx-t-ui2`、`:8081` hw、`:8082` 正常。**测试表改放 `/tmp/nxq/looks/nx300-hard-mono/table.d4lut`（tmpfs），`QVIEW_ROOT=/tmp/nxq`，selection=`1 /tmp/nxq/looks/nx300-hard-mono/table.d4lut 100`，不依赖 SD mod 目录。**
+- **相机断电**：约 22:10 用户反馈“相机没电关机了”。断电后 tmpfs（/tmp、/var/run）清空、GOT hook 随进程消失（无残留、无需 restore）。另一次 22:02 左右的重启/断电清空了 21:42 部署的 /tmp 文件。低电期间 `st key` 返回 0 但拍照无反应（dmesg 无新 FAT 错误、DCIM 无新文件），充电后需复测。
+
+### 10.2 离线变体实验（全部保持原生 9³ 精确三线性；PC/qemu 测试全过）
+
+| 版本 | 改动 | 热循环指令/8px | qemu 720×480 | 结论 |
+|---|---|---:|---:|---|
+| v4（第 4 轮） | 8px Q 向量化基线（channel-major cell 表 `cell[3][512][8]`） | **387** | 75.7–76.6 ms | **保持最快，实机 226 ms** |
+| v5b | cell-major 48B 布局 + vtrn.16/32 转置（`cp[8]` 指针数组）+ 向量 offsets | 432 | ~76（波动 75.6–77.9） | 更差：`cp[8]` 引发大量 `vstmia/vldmia`/栈溢出；转置指令没减少（vorr 仍 36）。同时发现并修复转置映射错误（Q 寄存器 `vtrn.16` 是奇偶分道：`val0=[c0,c2,c4,c6]`、`val1=[c1,c3,c5,c7]`，`vtrn.32` 同理；修正后 all_inplace_equal=1、nv21 diff=0、legacy max_diff=1） |
+| v5c | 回退 channel-major + 保持向量 offsets + 2 字节 Y/UV 写 | 403 | 74.35 ms | NQ +19（向量 offsets 反而多 13 条 Q 指令、常量重载 +4），更差 |
+| v5d | v4 内核 + uv4 4 字节读 + 2 字节写（回退标量 offsets） | 397 | 76.25 ms | ARM +10（移位/掩码），不如 v4 的逐字节读写 |
+| **v6（最终归档）** | **v4 内核原样 + blob 增加线程 CPU 时间诊断** | **387**（内核不变） | **76.60 ms** | 测试全过，作为下次上机候选 |
+
+- 指令数统计工具注意：capstone 遇到非法/数据字会提前停止，必须 `md.skipdata=True` 才能完整解码（v5 首次分析因此误判“无 NEON”）。
+- **cpu_ms 诊断（v6 blob 新增）**：`qview_handle()` 用 ARM EABI `clock_gettime(263, CLOCK_THREAD_CPUTIME_ID=3)` 记录处理前后线程 CPU 时间，日志新增 `"cpu_ms"` 字段（与 `ms` 并列）。用于区分：`cpu_ms ≈ ms` = 纯计算/缓存瓶颈；`cpu_ms << ms` = 被高优先级线程/中断抢占，可通过调度优先级优化。
+
+### 10.3 v6 产物（build_on_box 全通过）
+
+- **loader sha256**：`e5f7f2b5aa2bc4026e033c7b1ddf0ba91e751d9ab98eed0b8303e3fbb6fd226e`
+- **blob sha256**：`0fa04d8321763db732d7c0bc2d364cb1aadc657b801c50ee3597d5f5ec73d051`
+- blob 53,248 B（build_tag 3748385157；`problems: []`、`no_dynamic_or_relocations: true`；linear sweep 5448 = v4 5340 + cpu_ms 代码）。
+- 测试：`all_inplace_equal=1`、`crop_layout_ok=1`、`guard_layout_ok=1`、`edge_table_ok=1`、`nv21 equivalent diff=0`、`legacy_compare changed=8928 max_diff=1 mean_diff=0.0172`；qemu NEON 720×480 76.60 ms、800×450 79.70 ms、480×480 51.05 ms、640×480 68.00 ms。
+- 本地 `qview-draft/build_out/` 已覆盖为 v6（`qview_live_loader.arm`、`blob/qview_blob.bin`）；先前 v4/v5 的测试产物仅留作对照（`build_out/blob/qview_blob_v*.elf` 等，归档实验分支时已排除）。
+
+### 10.4 相机恢复后的 v6 上机步骤（严格短驻留）
+
+1. 先确认电池充足、uptime 正常；只读查看相机线程 nice 值（了解抢占来源）：
+   `for t in /proc/$(pidof di-camera-app-nx300)/task/*; do echo "$(basename $t) $(awk '{print $2,$3,$19}' $t/stat 2>/dev/null)"; done | head -80`（取 CMD/nice/prio；注意 busybox 可能无 pidof，用 `/proc/*/cmdline` 找 pid）。
+2. 部署（Git Bash 记得 `export MSYS_NO_PATHCONV=1`）：`pipe.py deploy` 上传 `build_out/qview_live_loader.arm`、`build_out/blob/qview_blob.bin` 到 `/tmp/qview/`；`scripts/camera_p1.sh` 到 `/tmp/qview/`；`testdata/table.d4lut` 到 `/tmp/nxq/looks/nx300-hard-mono/table.d4lut`。
+3. 写 `/var/run/nx300m-lut-selection`：`1 /tmp/nxq/looks/nx300-hard-mono/table.d4lut 100`；`QVIEW_ROOT=/tmp/nxq`；`rm -f /tmp/nx300m-qview-table.cache /tmp/qview-probe.log`。
+4. 启动 4s 连通性监控 → `apply-lut 0 0 200`（确认 rc=0）→ `DISPLAY=:0 /usr/bin/st key push s1` → sleep 1 → `push s2` → sleep 1 → `release s2` → sleep 1 → `release s1` → sleep 3 → `cat /tmp/qview-probe.log` → **立刻 restore + status**（详见 §7.4 新规）。
+5. 判读：3:2 期望 `ms≈226`；看 `cpu_ms`：
+   - 若 `cpu_ms` 接近 `ms`（≥85%）：纯计算/缓存受限 → 下一步只能手写汇编（预期 ~320 条/8px → 实机 ~185 ms）或与用户讨论放宽精度/效果；
+   - 若 `cpu_ms << ms`（如 <70%）：抢占明显 → 评估处理期间将 QView 线程（tid=282）临时提到 nice -20 或 SCHED_FIFO（注意看门狗/卡死风险，需用户同意并短测）。
+6. 清理（同 §7.4）；每次断电/重启后 /tmp、/var/run 全清，需重新部署。
+
+### 10.5 遗留/风险
+
+- 相机 SD exFAT 目录仍损坏：任何依赖 SD 上 `nx300m-mod` 的功能（`:8781` remote、`looks/` 仓库、P2 部署目录）暂不可用；建议 PC 上 `chkdsk X: /f`（勿格式化）后再复核。
+- 150 ms 目标：在 700 MHz 单核 + 保持原生 9³ 精确三线性 + 现有 C 代码生成下，v4 226 ms 距离 150 ms 仍有 1.5× 差距；若 cpu_ms 显示非抢占主导，仅靠微优化无法达标，需要用户决策（接受 ~200 ms、允许近似插值如四面体/降精、或放行其他非常规手段）。
