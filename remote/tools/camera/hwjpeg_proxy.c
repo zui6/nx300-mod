@@ -26,15 +26,28 @@
  *   --copy         禁用 --direct，走 /dev/mem -> SMA 拷贝
  *   --verbose      每帧日志
  *   --log PATH     日志同时追加写入 PATH（例如 /tmp/hwjpeg_proxy.log）
+ *   --settle-ms N  整帧稳定判定窗口毫秒（默认 25；所有采样条带签名连续 N ms
+ *                  不变才认为该缓冲这一帧写完）
  *   --selftest     单帧自检：初始化硬件 -> 取一帧稳定视频 -> 硬件编码一次 -> 打印字节数/
  *                  耗时 -> 释放全部资源退出（不监听端口；--out PATH 可保存 JPEG）
  *   --out PATH     --selftest 时把编码出的 JPEG 写到 PATH
  *   --hw-timeout N libudd task[16] 信号量超时单位（默认 2000；内核换算 (N*20)/HZ，
  *                  HZ=200 时 2000 -> 每次等待 1s，一次编码最多两次等待）
  * 环境变量兜底: NX_PROXY_DAEMON_PORT / NX_PROXY_UI / NX_PROXY_UI_MS / NX_HW_SW=1 /
- *               NX_HW_LOG / NX_HW_TIMEOUT
+ *               NX_HW_LOG / NX_HW_TIMEOUT / NX_HW_SETTLE_MS
  *
  * 退出: SIGTERM/SIGINT 释放 SMA、关闭 fd、清空映射后退出。
+ *
+ * 快速移动画面割裂加固（2026-12-19）：
+ *   - 旧取帧只看帧尾最后 8KB（24 个字）签名，静默 SETTLE_MS=12ms 就直接 direct
+ *     DMA 编码该缓冲。相机写一帧是分段的（之前观测同一缓冲约 40ms 内签名变化
+ *     4~5 次，且写入并非只体现在帧尾），快速移动时写入间隔可能超过 12ms，或
+ *     尾部先稳定而头/中/色度还在写，半成品帧被硬件编码 -> 水平撕裂/新旧帧拼接。
+ *   - 现签名覆盖整帧 8 个分散的 2KB 条带（头/中/尾含 UV，每条带均匀采 16 个
+ *     32 位字，共 128 字/缓冲，避免非缓存大读），要求所有条带签名连续稳定
+ *     SETTLE_MS（默认 25ms，--settle-ms 可调）才确认完整；3 个缓冲中只取最新
+ *     一次变化且已确认完整的缓冲，宁可不发也不编码不稳定缓冲。连接汇总/日志
+ *     输出稳定等待耗时、半成品重置次数、被丢弃旧帧数等统计。
  *
  * 首帧卡住排查记录（2026-12-19，对照已验证 D:\nx300work\out\hwjpeg-e2e\hw_mjpeg.c）：
  *   - 帧捕获 / 地址映射 / 编码 task / 量化表 / 发送逻辑与 hw_mjpeg.c 逐行一致，原版本
@@ -94,8 +107,12 @@ static const unsigned int g_buf_addrs[NUM_BUFS] = {
 #define SMA_GET_ALLOCATED_SIZE  0x80047308
 #define SMA_CACHE_FLUSH         0xc0087309
 
-#define SIG_SAMPLES     24
-#define SETTLE_MS       12
+/* 帧签名：整帧 8 个 2KB 条带（等距覆盖 Y/UV），每条带采样 16 个 32 位字 */
+#define SIG_BANDS       8
+#define SIG_BAND_BYTES  2048u
+#define SIG_WORDS_BAND  16
+#define SIG_WORDS       (SIG_BANDS * SIG_WORDS_BAND)   /* 128 字/缓冲 */
+#define SETTLE_MS_DEF   25
 
 struct sma_info { unsigned int addr; unsigned int size; };
 
@@ -114,6 +131,7 @@ static volatile sig_atomic_t g_stop = 0;
 static int g_default_scale = 3;
 static int g_default_q = 70;
 static int g_fps = 25;
+static int g_pace_ms = 0;                /* 硬件路径取帧节拍（25fps -> 40ms），在 wait_new_frame 内节流 */
 static int g_daemon_port = 80;
 static int g_ui = 0;
 static int g_ui_ms = 1000;
@@ -123,6 +141,7 @@ static int g_force_sw = 0;
 static int g_allow_direct = 1;
 static const struct qtab_set *g_force_table_qs = NULL;
 static int g_hw_timeout = 2000;          /* libudd task[16]：2000 -> 每次等待 1s（HZ=200） */
+static int g_settle_ms = SETTLE_MS_DEF;  /* 整帧稳定窗口，--settle-ms 可调 */
 static int g_selftest = 0;
 static const char *g_out_path = NULL;
 static const char *g_log_path = NULL;
@@ -138,7 +157,7 @@ static void *g_in_va = NULL, *g_out_va = NULL;
 static int g_bma_opened = 0;
 static int g_mem_fd = -1;
 static uint8_t *g_bufs[NUM_BUFS];
-static unsigned int g_sig_off[SIG_SAMPLES];
+static unsigned int g_sig_off[SIG_WORDS];
 static uint8_t *g_tx = NULL;            /* cached send buffer */
 
 static const struct qtab_set *g_cur_qt = NULL;
@@ -356,16 +375,25 @@ static int video_map_open(void)
         }
         g_bufs[i] = (uint8_t *)p + (g_buf_addrs[i] - off);
     }
-    /* 取每帧最后 8 KB（底部 UV 行）均匀采样 24 个字做帧尾签名 */
+    /* 整帧等距 8 个 2KB 条带（头/中/尾，覆盖 Y 与 UV），每条带内均匀采 16 个字。
+       旧版只看最后 8KB 帧尾（24 字），相机分段写帧时其它区域仍在写也会被当成
+       完整帧编码，造成快速移动画面撕裂。 */
     {
-        unsigned int base_word = (FRAME_SIZE - 8192u) / 4u;
-        unsigned int span = (8192u / 4u) - 1u;
-        for (i = 0; i < SIG_SAMPLES; i++) {
-            unsigned int word = base_word + (unsigned int)((i * span) / (SIG_SAMPLES - 1));
-            g_sig_off[i] = word;
+        int b, j;
+        unsigned int words_per_band = SIG_BAND_BYTES / 4u;
+        for (b = 0; b < SIG_BANDS; b++) {
+            unsigned int byte_off =
+                (unsigned int)b * (FRAME_SIZE - SIG_BAND_BYTES) / (SIG_BANDS - 1);
+            unsigned int base_word = (byte_off & ~3u) / 4u;
+            for (j = 0; j < SIG_WORDS_BAND; j++) {
+                unsigned int word = base_word +
+                    (unsigned int)(j * (words_per_band - 1u)) / (SIG_WORDS_BAND - 1);
+                g_sig_off[b * SIG_WORDS_BAND + j] = word;
+            }
         }
     }
-    LOG("[video] mapped %d buffers (len=%u)", NUM_BUFS, MAP_LEN);
+    LOG("[video] mapped %d buffers (len=%u) sig_bands=%d strip=%uB words=%d settle_ms=%d",
+        NUM_BUFS, MAP_LEN, SIG_BANDS, SIG_BAND_BYTES, SIG_WORDS, g_settle_ms);
     return 0;
 }
 
@@ -374,7 +402,7 @@ static unsigned int frame_sig(const uint8_t *p)
     const volatile uint32_t *q = (const volatile uint32_t *)p;
     unsigned int h = 0x811c9dc5u;
     int i;
-    for (i = 0; i < SIG_SAMPLES; i++) {
+    for (i = 0; i < SIG_WORDS; i++) {
         h ^= q[g_sig_off[i]];
         h *= 16777619u;
     }
@@ -398,27 +426,42 @@ static void copy_frame(uint8_t *dst, const uint8_t *src)
         : "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "cc", "memory");
 }
 
-/* 帧完成判定：帧尾签名变化后稳定 SETTLE_MS 毫秒才算完整新帧；
-   有多个就绪缓冲时取最新，丢弃更旧的。 */
+/* 帧完成判定：对每个缓冲，整帧多条带签名首次变化后开始稳定计时；等待期间
+   签名再次变化说明相机还在分段写入，重置计时并累计 cap_reset_total；连续
+   g_settle_ms 毫秒不变才标记 ready。多个缓冲都 ready 时取最新一次变化
+   （cap_last_ms 最大）的缓冲，丢弃更旧的；超时不返回任何缓冲（绝不编码半成品）。 */
 static unsigned int cap_sig[NUM_BUFS];
-static unsigned long cap_changed_ms[NUM_BUFS];
+static unsigned long cap_first_ms[NUM_BUFS];   /* 本轮变化首次被看到的时间 */
+static unsigned long cap_last_ms[NUM_BUFS];    /* 本轮变化最后一次被看到的时间 */
 static unsigned char cap_ready[NUM_BUFS];
 static int cap_initialized = 0;
+static unsigned long g_next_frame_ms = 0;   /* 下一帧允许返回的时间（取帧节拍，持续轮询不断流） */
+
+/* 取帧统计（累计值；连接汇总用连接起始快照做差） */
+static unsigned long cap_ok_total;        /* 确认完整并返回的帧数 */
+static unsigned long cap_reset_total;     /* 稳定等待期间签名再次变化次数（写入分段迹象） */
+static unsigned long cap_skip_total;      /* 多个缓冲就绪时被丢弃的旧帧数 */
+static unsigned long cap_timeout_total;   /* wait_new_frame 超时次数 */
+static unsigned long cap_last_wait_ms;    /* 最近一次 wait_new_frame 耗时 */
+static unsigned long cap_last_latency_ms; /* 最近返回帧：首见变化 -> 确认完整耗时 */
 
 static void capture_reset(void)
 {
     int i;
     for (i = 0; i < NUM_BUFS; i++) {
         cap_sig[i] = 0;
-        cap_changed_ms[i] = 0;
+        cap_first_ms[i] = 0;
+        cap_last_ms[i] = 0;
         cap_ready[i] = 0;
     }
     cap_initialized = 0;
+    g_next_frame_ms = 0;
 }
 
 static int wait_new_frame(int timeout_ms)
 {
-    unsigned long deadline = now_us() / 1000UL + (unsigned long)timeout_ms;
+    unsigned long start_ms = now_us() / 1000UL;
+    unsigned long deadline = start_ms + (unsigned long)timeout_ms;
     int i;
     if (!cap_initialized) {
         for (i = 0; i < NUM_BUFS; i++) cap_sig[i] = frame_sig(g_bufs[i]);
@@ -427,37 +470,65 @@ static int wait_new_frame(int timeout_ms)
     for (;;) {
         unsigned long now_ms = now_us() / 1000UL;
         int best = -1;
-        unsigned long best_t = 0;
+        unsigned long best_last = 0;
         for (i = 0; i < NUM_BUFS; i++) {
             unsigned int s = frame_sig(g_bufs[i]);
             if (s != cap_sig[i]) {
+                if (cap_ready[i]) {
+                    /* 已确认完整的帧在等发送节拍时又被下一次写入覆盖：
+                       算新一帧开始，不计入半成品重置 */
+                    cap_ready[i] = 0;
+                    cap_first_ms[i] = now_ms;
+                } else if (cap_last_ms[i] == 0) {
+                    cap_first_ms[i] = now_ms;
+                } else {
+                    cap_reset_total++;       /* 半成品还在写：重新开始稳定等待 */
+                }
                 cap_sig[i] = s;
-                cap_changed_ms[i] = now_ms;
-                cap_ready[i] = 0;
+                cap_last_ms[i] = now_ms;
             }
         }
         for (i = 0; i < NUM_BUFS; i++) {
-            if (!cap_ready[i] && cap_changed_ms[i] != 0 &&
-                now_ms >= cap_changed_ms[i] + SETTLE_MS) {
+            if (!cap_ready[i] && cap_last_ms[i] != 0 &&
+                now_ms >= cap_last_ms[i] + (unsigned long)g_settle_ms) {
                 cap_ready[i] = 1;
             }
             if (cap_ready[i]) {
-                if (best < 0 || cap_changed_ms[i] > best_t) {
+                if (best < 0 || cap_last_ms[i] > best_last) {
                     best = i;
-                    best_t = cap_changed_ms[i];
+                    best_last = cap_last_ms[i];
                 }
             }
         }
         if (best >= 0) {
+            /* 发送节拍：未到时间继续轮询（签名持续跟踪，可改用期间更新的完整帧），
+               避免在主循环里 sleep 导致稳定计时从“下次唤醒”才开始而掉帧。 */
+            if (g_pace_ms > 0 && now_ms < g_next_frame_ms) {
+                if (g_stop) return -1;
+                sleep_ms(1);
+                continue;
+            }
+            unsigned long lat = now_ms >= cap_first_ms[best] ?
+                                now_ms - cap_first_ms[best] : 0;
             for (i = 0; i < NUM_BUFS; i++) {
-                if (cap_ready[i] && cap_changed_ms[i] <= best_t) {
+                if (cap_ready[i] && cap_last_ms[i] <= best_last) {
+                    if (i != best) cap_skip_total++;
                     cap_ready[i] = 0;
-                    cap_changed_ms[i] = 0;
+                    cap_last_ms[i] = 0;
+                    cap_first_ms[i] = 0;
                 }
             }
+            cap_ok_total++;
+            cap_last_latency_ms = lat;
+            cap_last_wait_ms = now_ms - start_ms;
+            g_next_frame_ms = now_ms + (unsigned long)g_pace_ms;
             return best;
         }
-        if (g_stop || now_ms >= deadline) return -1;
+        if (g_stop || now_ms >= deadline) {
+            cap_timeout_total++;
+            cap_last_wait_ms = now_ms - start_ms;
+            return -1;
+        }
         sleep_ms(1);
     }
 }
@@ -965,6 +1036,8 @@ struct conn_state {
     unsigned long frames, hw_frames, sw_frames, err_frames;
     unsigned long long sum_bytes;
     unsigned long long sum_enc, sum_copy, sum_send;
+    unsigned long long sum_cap_wait_ms, sum_cap_lat_ms;
+    unsigned long cap_reset0, cap_skip0, cap_timeout0;
     unsigned long conn_start_ms;
     unsigned long last_log_ms;
 };
@@ -983,14 +1056,21 @@ static void conn_log_summary(struct conn_state *c, const char *why)
     unsigned long avg_enc = c->frames ? (unsigned long)(c->sum_enc / c->frames) : 0;
     unsigned long avg_copy = c->frames ? (unsigned long)(c->sum_copy / c->frames) : 0;
     unsigned long avg_send = c->frames ? (unsigned long)(c->sum_send / c->frames) : 0;
+    unsigned long avg_cap_wait = c->frames ? (unsigned long)(c->sum_cap_wait_ms / c->frames) : 0;
+    unsigned long avg_cap_lat = c->frames ? (unsigned long)(c->sum_cap_lat_ms / c->frames) : 0;
+    unsigned long cap_reset = cap_reset_total - c->cap_reset0;
+    unsigned long cap_skip = cap_skip_total - c->cap_skip0;
+    unsigned long cap_to = cap_timeout_total - c->cap_timeout0;
 
     LOG("conn end (%s): scale=%d q=%d table=%s frames=%lu (hw=%lu sw=%lu err=%lu) "
-        "wall=%lu.%03lus fps=%lu.%02lu avg_bytes=%lu kb_s=%lu avg_enc_us=%lu avg_copy_us=%lu avg_send_us=%lu",
+        "wall=%lu.%03lus fps=%lu.%02lu avg_bytes=%lu kb_s=%lu avg_enc_us=%lu avg_copy_us=%lu avg_send_us=%lu "
+        "cap_wait_ms=%lu cap_lat_ms=%lu cap_reset=%lu cap_skip=%lu cap_to=%lu settle_ms=%d",
         why, c->scale, c->q, c->qt ? c->qt->name : "-",
         c->frames, c->hw_frames, c->sw_frames, c->err_frames,
         wall_ms / 1000UL, wall_ms % 1000UL,
         fps_x100 / 100UL, fps_x100 % 100UL,
-        avg_bytes, kb_s, avg_enc, avg_copy, avg_send);
+        avg_bytes, kb_s, avg_enc, avg_copy, avg_send,
+        avg_cap_wait, avg_cap_lat, cap_reset, cap_skip, cap_to, g_settle_ms);
 }
 
 /* 相机正在用 /dev/d4_jpeg：暂停本帧（不碰硬件设备），返回 1 表示应跳过 */
@@ -1045,10 +1125,14 @@ static int frame_step(struct conn_state *c)
             c->sum_enc += er.enc_us;
             c->sum_copy += er.copy_us;
             c->sum_send += (unsigned long long)send_us;
+            c->sum_cap_wait_ms += cap_last_wait_ms;
+            c->sum_cap_lat_ms += cap_last_latency_ms;
             if (g_verbose)
-                LOG("frame n=%lu hw buf=%d table=%s bytes=%d copy_us=%lu flush_us=%lu enc_us=%lu send_us=%ld",
+                LOG("frame n=%lu hw buf=%d table=%s bytes=%d copy_us=%lu flush_us=%lu enc_us=%lu send_us=%ld "
+                    "wait_ms=%lu cap_lat_ms=%lu",
                     c->frames, idx, c->qt ? c->qt->name : "?",
-                    er.len, er.copy_us, er.flush_us, er.enc_us, send_us);
+                    er.len, er.copy_us, er.flush_us, er.enc_us, send_us,
+                    cap_last_wait_ms, cap_last_latency_ms);
             return 0;
         }
         /* 编码失败：完整 close 已由 hw_encode_va 完成；跳过本帧重试硬件，不自动转软件 relay。
@@ -1117,7 +1201,8 @@ static int run_selftest(void)
     }
     qs = g_force_table_qs ? g_force_table_qs : pick_qtab(g_default_q);
     if (qs == NULL) { LOG("[selftest] no qtab for q=%d", g_default_q); return 2; }
-    LOG("[selftest] init ok: direct=%d table=%s hw_timeout=%d", g_direct, qs->name, g_hw_timeout);
+    LOG("[selftest] init ok: direct=%d table=%s hw_timeout=%d settle_ms=%d sig_bands=%d sig_words=%d",
+        g_direct, qs->name, g_hw_timeout, g_settle_ms, SIG_BANDS, SIG_WORDS);
 
     while (camera_busy()) {
         if (waited == 0) LOG("[selftest] camera holds /dev/d4_jpeg, waiting up to 2000ms");
@@ -1185,6 +1270,7 @@ int main(int argc, char **argv)
         if (env_int("NX_HW_SW", 0)) g_force_sw = 1;
         if (env_int("NX_HW_VERBOSE", 0)) g_verbose = 1;
         if (env_int("NX_HW_TIMEOUT", 0) > 0) g_hw_timeout = env_int("NX_HW_TIMEOUT", g_hw_timeout);
+        if (env_int("NX_HW_SETTLE_MS", 0) > 0) g_settle_ms = env_int("NX_HW_SETTLE_MS", g_settle_ms);
         g_log_path = getenv("NX_HW_LOG");
     }
 
@@ -1210,9 +1296,11 @@ int main(int argc, char **argv)
         } else if (!strcmp(argv[i], "--hw-timeout") && i + 1 < argc) {
             g_hw_timeout = atoi(argv[++i]);
             if (g_hw_timeout < 200) g_hw_timeout = 200;
+        } else if (!strcmp(argv[i], "--settle-ms") && i + 1 < argc) {
+            g_settle_ms = atoi(argv[++i]);
         } else if (argv[i][0] == '-' && argv[i][1] == '-') {
             LOG("usage: %s <port> [default_scale] [default_q] [fps] [daemon_port] [ui] [ui_ms] "
-                "[--table NAME] [--sw] [--copy] [--verbose] [--log PATH] "
+                "[--table NAME] [--sw] [--copy] [--verbose] [--log PATH] [--settle-ms N] "
                 "[--selftest [--out PATH]] [--hw-timeout N]", argv[0]);
             return 2;
         } else if (npos < 8) {
@@ -1220,6 +1308,8 @@ int main(int argc, char **argv)
         }
     }
     if (g_hw_timeout < 200) g_hw_timeout = 200;
+    if (g_settle_ms < 0) g_settle_ms = 0;
+    if (g_settle_ms > 200) g_settle_ms = 200;
     if (g_log_path && *g_log_path) {
         g_log_fp = fopen(g_log_path, "a");
         if (!g_log_fp) LOG("warning: cannot open log file %s errno=%d", g_log_path, errno);
@@ -1238,6 +1328,8 @@ int main(int argc, char **argv)
     if (g_default_q < 10) g_default_q = 10;
     if (g_default_q > 95) g_default_q = 95;
     if (g_fps < 0) g_fps = 0;
+    g_pace_ms = g_fps > 0 ? (1000 + g_fps / 2) / g_fps : 0;
+    if (g_fps > 0 && g_pace_ms < 1) g_pace_ms = 1;
     if (g_daemon_port < 1 || g_daemon_port > 65535) g_daemon_port = 80;
     g_ui = g_ui ? 1 : 0;
     if (g_ui_ms < 150) g_ui_ms = 150;
@@ -1310,9 +1402,11 @@ int main(int argc, char **argv)
         if (g_log_fp) fclose(g_log_fp);
         return 1;
     }
-    LOG(":%d default scale=%d q=%d fps=%d daemon=%d ui=%d mode=%s direct=%d hw_timeout=%d",
+    LOG(":%d default scale=%d q=%d fps=%d daemon=%d ui=%d mode=%s direct=%d hw_timeout=%d "
+        "settle_ms=%d sig_bands=%d sig_words=%d pace_ms=%d",
         port, g_default_scale, g_default_q, g_fps, g_daemon_port, g_ui,
-        g_force_sw ? "software-relay(manual --sw)" : "hardware", g_direct, g_hw_timeout);
+        g_force_sw ? "software-relay(manual --sw)" : "hardware", g_direct, g_hw_timeout,
+        g_settle_ms, SIG_BANDS, SIG_WORDS, g_pace_ms);
 
     interval = g_fps > 0 ? 1.0 / g_fps : 0.0;
     next_t = now_sec();
@@ -1331,7 +1425,9 @@ int main(int argc, char **argv)
         /* 单观看端：已有连接时不再 accept，后来者留在监听队列，当前断开后再接 */
         if (client < 0) {
             int fd = accept(ls, NULL, NULL);
-            int on = 1, sz = 64 * 1024;
+            /* 64KB 只够 1.7 帧，WiFi 抖动时 writev 阻塞会打断取帧轮询、
+               随后稳定计时被迫重新开始而丢帧；256KB 吸收抖动减少 send 阻塞。 */
+            int on = 1, sz = 256 * 1024;
             int s, q;
             const struct qtab_set *qs = NULL;
             if (fd < 0) {
@@ -1379,6 +1475,9 @@ int main(int argc, char **argv)
             client = fd;
             cs.conn_start_ms = now_us() / 1000UL;
             cs.last_log_ms = cs.conn_start_ms;
+            cs.cap_reset0 = cap_reset_total;
+            cs.cap_skip0 = cap_skip_total;
+            cs.cap_timeout0 = cap_timeout_total;
             g_force_refresh = 1;
             capture_reset();
             next_t = 0;
@@ -1387,7 +1486,10 @@ int main(int argc, char **argv)
                 cs.qt ? cs.qt->name : "-");
         }
 
-        if (interval > 0) {
+        /* 硬件路径的 fps 节拍放在 wait_new_frame 内：等待节拍时仍持续采样签名，
+           稳定计时不会因主循环 sleep 晚醒而虚增延迟（旧做法 25fps 节拍 + 25ms
+           settle 会掉到 22.x fps）。软件 relay 仍用这里的外部节拍。 */
+        if (g_force_sw && interval > 0) {
             double t = now_sec();
             if (t < next_t) {
                 int wait_ms = (int)((next_t - t) * 1000.0);

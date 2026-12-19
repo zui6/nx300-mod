@@ -1,6 +1,7 @@
 # 硬件 JPEG 取景代理：`:8081` 从 `mjpeg_proxy` 切到 `hwjpeg_proxy`
 
-2026-12-19 上机切换并验证。旧的软件代理 `/mnt/mmc/mjpeg_proxy` 原样保留，可一条命令回滚。
+2026-12-19 上机切换并验证；同日加固取帧稳定性修复快速移动画面割裂（见“快速移动画面割裂加固”）。
+旧的软件代理 `/mnt/mmc/mjpeg_proxy` 原样保留，可一条命令回滚。
 
 ## 背景
 
@@ -21,8 +22,18 @@ daemon `:80` 的 `/api/v1/liveview/jpeg`，帧率被网络/loopback 限制在 **
   本次上机日志：`direct mode OK (3 video buffers translated)`、`direct=1`。
 - **每帧 open-close**：每帧完整 `jpeg_open → init → encoder → deInit → close`，不长期占用
   `/dev/d4_jpeg` 和 IRQ；单帧编码约 2.6~3.9 ms。
-- **帧完成判定**：对每帧末尾 8 KB（底部 UV 行）均匀采样 24 个 32 位字做帧尾签名；签名变化后
-  稳定 `SETTLE_MS=12 ms` 才视为完整新帧；多个缓冲同时就绪时取最新、丢弃更旧的。
+- **帧完成判定（多条带 + 稳定窗口，2026-12-19 加固）**：在整帧 576000 B（Y+UV）上等距取
+  8 个 2KB 条带（头/中/尾都覆盖），每条带内均匀采样 16 个 32 位字，共 128 字/缓冲
+  （3 缓冲每次轮询 384 个非缓存字读，读取量很小）。每缓冲记录本轮签名首次变化与最后一次
+  变化时间；等待期间签名再次变化即判定“相机还在分段写入”，重置稳定计时；连续
+  `--settle-ms`（默认 25ms，旧 12ms 不够）不变才确认整帧完整。多个缓冲就绪时取最新一次
+  变化（`cap_last_ms` 最大）的缓冲、丢弃更旧的就绪帧；超时不返回任何缓冲，绝不编码半成品。
+  旧版只看帧尾最后 8KB（24 字）+ 12ms，快速移动时会在相机仍在写其它条带时提前编码，
+  导致水平撕裂 / 新旧帧拼接。
+- **取帧节拍与发送缓冲**：fps 节拍（25fps→`pace_ms=40`）放在 `wait_new_frame` 内部：
+  等节拍时仍持续轮询签名（不靠主循环 sleep），稳定计时不会因“下次唤醒”才看到写入而虚增
+  延迟掉帧；`--sw` 软件 relay 仍用主循环外部节拍。`SO_SNDBUF` 由 64KB 提到 256KB，
+  吸收 WiFi 抖动下偶发的 ~35ms 阻塞写，避免打断取帧轮询。
 - **默认只走硬件**：`hw_init()` 失败直接报错退出，**绝不自动降级软件 relay**。软件 relay 只能手动
   `--sw` 或 `NX_HW_SW=1` 开启（支持 `scale!=1`）；硬件模式下 `scale!=1` 返回 400。
   q 映射：`q<=42→q35n`、`<=56→q50n`、`<=68→q60n`、`<=78→q75n`、`<=84→q80n`、其余 `q85n`；
@@ -31,9 +42,13 @@ daemon `:80` 的 `/api/v1/liveview/jpeg`，帧率被网络/loopback 限制在 **
   （和旧代理一致，避免第二个页面把画面挤黑）。发送超时 0.5 s，卡住的客户端会被丢弃。
 - **信号与资源**：`SIGTERM/SIGINT` 置停止标志 → 退出循环 → `SMA_FREE_PHYS` 归还两块 SMA、
   关闭 fd、`munmap`；`SIGPIPE/SIGHUP` 忽略。日志 `--log PATH` 追加写，同时写 stderr。
-- **实验/诊断选项**：`--verbose` 每帧日志、`--copy` 禁用 direct、`--hw-timeout N`（libudd 等待超时，
-  默认 2000，HZ=200 时每次等待 1 s，一次编码最多两次等待）、`--selftest` 单帧自检（不监听端口，
-  可配 `--out PATH` 保存 JPEG）。
+- **实验/诊断选项**：`--verbose` 每帧日志（含 `wait_ms`/`cap_lat_ms`）、`--copy` 禁用 direct、
+  `--settle-ms N` 整帧稳定窗口毫秒（默认 25，环境变量 `NX_HW_SETTLE_MS`，0..200）、
+  `--hw-timeout N`（libudd 等待超时，默认 2000，HZ=200 时每次等待 1 s，一次编码最多两次等待）、
+  `--selftest` 单帧自检（不监听端口，可配 `--out PATH` 保存 JPEG）。
+- **取帧统计日志**：连接汇总追加 `cap_wait_ms`（wait_new_frame 平均耗时）、`cap_lat_ms`
+  （首见签名变化→确认完整平均耗时）、`cap_reset`（等待稳定期间签名再变次数，写入分段证据）、
+  `cap_skip`（多缓冲就绪时丢弃的旧帧数）、`cap_to`（取帧超时次数）、`settle_ms`。
 
 ### 与拍照共用 `/dev/d4_jpeg`
 
@@ -95,36 +110,105 @@ daemon `:80` 的 `/api/v1/liveview/jpeg`，帧率被网络/loopback 限制在 **
     与本次切换无关。
 - 浏览器请求的 `:8081` 连接结束时代理记录 `frames=1271 (hw=1271 sw=0 err=0) fps=23.22 kb_s=834`。
 
+### 快速移动画面割裂加固与实测（2026-12-19 16:0x）
+
+**根因判断**：相机往某个视频缓冲写一帧是分段完成的。加固后的多条带签名日志显示
+`cap_reset≈12 次/帧`（一次帧更新中整帧签名变化十余次），`cap_lat_ms≈46~52ms`（含 25ms
+静默等待，首末签名变化跨越约 20~27ms）。旧版只采样帧尾最后 8KB（24 字）且稳定窗
+`SETTLE_MS=12ms`：帧尾变化后 12ms 就可能编码，而相机此时仍在写头/中/色度条带；
+direct DMA 硬件 JPEG 读到的就是“上半新帧 + 下半旧帧/半成品”的混合，快速移动时出现
+水平撕裂 / 新旧帧拼接。加固后要求整帧 8 个条带签名连续 25ms 不变才编码。
+
+**改动点**（`remote/tools/camera/hwjpeg_proxy.c`）：
+- 采样：`SIG_BANDS=8 × SIG_BAND_BYTES=2048 × SIG_WORDS_BAND=16 = SIG_WORDS=128` 字/缓冲，
+  8 个 2KB 条带等距覆盖 576000 B 整帧（Y/UV），`frame_sig` FNV-1a 合并。
+- 稳定判定：`SETTLE_MS_DEF=25`，`--settle-ms N`（0..200）/`NX_HW_SETTLE_MS` 可调；每缓冲
+  `cap_first_ms`/`cap_last_ms`/`cap_ready`，等待期间签名再变则 `cap_reset_total++` 并重新
+  计时；多个缓冲 ready 时取 `cap_last_ms` 最新的一个、丢弃旧 ready 帧（`cap_skip`）；
+  超时不返回任何缓冲（`cap_to`），宁可不发也不编码不稳定帧。
+- 性能/节拍：fps 节拍移入 `wait_new_frame`（等节拍时仍持续轮询签名，`pace_ms=40`）；
+  `SO_SNDBUF` 64KB→256KB（消除偶发 ~35ms 写阻塞打断轮询）；主循环外部节拍仅保留给 `--sw`。
+- 日志：启动打印 `sig_bands=8 strip=2048B words=128 settle_ms=25 ... pace_ms=40`；连接汇总
+  追加 `cap_wait_ms/cap_lat_ms/cap_reset/cap_skip/cap_to/settle_ms`；`--verbose` 每帧加
+  `wait_ms`、`cap_lat_ms`。
+
+**参数选择**：256KB 发送缓冲下实测 `--settle-ms 20` = 24.66fps/894KB/s，`--settle-ms 25` =
+24.56fps/890KB/s（都高于 23fps 目标）；选默认 **25ms** 给分段写入间隔留更大余量，不建议
+低于 20ms（旧 12ms 已知割裂）。需要更低延迟可 `sh` 启动参数追加 `--settle-ms 20`。
+
+**最终实测**（`./hwjpeg_proxy.arm 8081 1 70 25 80 --log /tmp/hwjpeg_proxy.log`，默认 settle=25）：
+- `--selftest`：PASS（`direct=1 table=q75n settle_ms=25 sig_bands=8 sig_words=128`、
+  `buf=1 bytes=37199 total_us=2898 enc_us=2892 err=0x0`、两块 `SMA_FREE_PHYS -> 0`、
+  `allocated after delta=0`、rc=0）。
+- `stream_fps.py` 8s 多轮：
+
+| 轮次 | 帧数 | fps | 吞吐 | 间隔中位 / p90 |
+|---|---|---|---|---|
+| 1 | 195 | 24.36 | 889 KB/s | 40 / 45 ms |
+| 2 | 197 | 24.62 | 897 KB/s | 40 / 46 ms |
+| 3 | 197 | 24.54 | 891 KB/s | 40 / 47 ms |
+| 4（selftest 重启后） | 196 | 24.47 | 888 KB/s | 40 / 47 ms |
+
+- 连接汇总（每轮 8s）：`hw=197 sw=0 err=0`、`avg_enc_us=2.8~3.5ms`、`avg_send_us=1.5~2.7ms`、
+  `cap_wait_ms=31~33`、`cap_lat_ms=46~52`、`cap_reset=2377~2449`（≈12 次/帧，证明多条带
+  确实捕捉到分段写入并重置稳定等待）、`cap_skip=0`、`cap_to=0`、`settle_ms=25`；
+  日志无 FAIL/error/errno/SIG。
+- 单帧 Pillow 解码：37248 B JPEG，`800×480 RGB`，均值 (89.4, 91.3, 90.7)，亮度均值
+  90.7、范围 0..255，SOI/EOI 正常。
+- `ui_stream_check.py --watch 1.2`：初始整屏帧 40ms、`800x480+0+0`、`jpeg=29082 rle=17541`；
+  `:8082` daemon（PID 2455，由 `start-ui.sh` 拉起）正常出帧。
+- `--sw` 手动软件 relay 快速回归（临时 :8098，测完已停）：3s 53 帧 17.63fps / 542KB/s，
+  `sw=53 err=0`，确认未破坏。
+- 相机状态：测试期间 `/proc/uptime` 51490.55 → 51609.95 连续增长（无重启）；MemFree
+  5.9~7.6MB；`:80`(372)、`:8781`(743)、`:8082`(2455)、`:8081`(1278) 正常；未改
+  autoexec.sh / 未写系统分区 / 未碰 `/dev/s5p-mfc` / 未做拍照测试。
+- 换电池重启恢复：`/tmp` 清空、autoexec 自启旧 `mjpeg_proxy`（PID 602）；已执行
+  `sh /mnt/mmc/nx-t-ui2/start-ui.sh` 拉起 :8082（daemon 日志早期有 `chroot ... tools`
+  提示，但 `ui_stream_check` 正常）、备份旧二进制为 `hwjpeg_proxy.arm.bak-pretear`
+  （md5 `d799a05b68e7c55d83968ed95f991ed9`）、上传新二进制并 `sh start-hw-proxy.sh hw`
+  切回 :8081 新 `hwjpeg_proxy`。
+
 ## 部署与文件
 
 | 位置 | 路径 | 大小 | md5 |
 |---|---|---|---|
-| 本地构建产物 | `D:\nx300work\out\hwjpeg-proxy\hwjpeg_proxy.arm` | 40788 | `d799a05b68e7c55d83968ed95f991ed9` |
-| 仓库源码 | `remote/tools/camera/hwjpeg_proxy.c` | 50142 | `4c21fb4f218ccc8d042d897c1fb37a80` |
+| 本地构建产物（加固版） | `D:\nx300work\out\hwjpeg-proxy\hwjpeg_proxy.arm` | 41280 | `6ebe78414a0c2784c0f96d2febd7be08` |
+| 本地旧版备份 | `D:\nx300work\out\hwjpeg-proxy\hwjpeg_proxy.arm.bak_pretear` | 40788 | `d799a05b68e7c55d83968ed95f991ed9` |
+| 仓库源码 | `remote/tools/camera/hwjpeg_proxy.c` | 57126 | `4d5a8306f1e086e2a4141a1de3df6b61` |
 | 仓库量化表 | `remote/tools/camera/qtables.h` | 13531 | `1f53df34b1d1a29bb180fe6c049412d8` |
 | 仓库脚本 | `remote/tools/camera/start-hw-proxy.sh` | 4224 | `f4c68fd0ceb3dbbf72eb2ab891251b60` |
-| 相机二进制 | `/mnt/mmc/nx-t-ui2/hwjpeg_proxy.arm` | 40788 | `d799a05b68e7c55d83968ed95f991ed9` |
-| 相机脚本 | `/mnt/mmc/nx-t-ui2/start-hw-proxy.sh` | 4224 | `f4c68fd0ceb3dbbf72eb2ab891251b60` |
+| 相机二进制（加固版） | `/mnt/mmc/nx-t-ui2/hwjpeg_proxy.arm` | 41280 | `6ebe78414a0c2784c0f96d2febd7be08` |
+| 相机旧版备份 | `/mnt/mmc/nx-t-ui2/hwjpeg_proxy.arm.bak-pretear` | 40788 | `d799a05b68e7c55d83968ed95f991ed9` |
+| 相机脚本（未改） | `/mnt/mmc/nx-t-ui2/start-hw-proxy.sh` | 4224 | `f4c68fd0ceb3dbbf72eb2ab891251b60` |
 | 旧软件代理（保留未动） | `/mnt/mmc/mjpeg_proxy` | 877532 | `428c22166c5cc9e4c9cfc62b05fc4f96` |
 
-- 源码先在远程构建机 `/home/zui/nx300build/hwjpeg-proxy/` 用 `nxbuild.sh` + stock `libudd.so.3.1`
-  + `-Wl,--allow-shlib-undefined` 编译；本地仓库源码 md5 与构建所用版本一致。
-- 上机走匿名 FTP（根目录即 `/mnt/mmc`，目标 `/nx-t-ui2/`）：先上传 `*.new` → `md5sum` 校验与本地一致 →
-  `mv` 成正式文件名 → `chmod +x` → `sync`。随后 `--selftest` 确认硬件编码链正常。
+- 源码先在远程构建机 `/home/zui/nx300build/hwjpeg-proxy/` 用 stock `libudd.so.3.1` 编译：
+  `nxbuild.sh hwjpeg_proxy.arm hwjpeg_proxy.c --lib /home/zui/nx300build/stock/libudd.so.3.1 --extra "-Wl,--allow-shlib-undefined"`；
+  本地仓库源码 md5 与构建所用版本一致（`4d5a8306f1e086e2a4141a1de3df6b61`）。
+- 相机旧版回滚：`cp -p /mnt/mmc/nx-t-ui2/hwjpeg_proxy.arm.bak-pretear /mnt/mmc/nx-t-ui2/hwjpeg_proxy.arm && sync && sh /mnt/mmc/nx-t-ui2/start-hw-proxy.sh hw`
+  （或 `sh /mnt/mmc/nx-t-ui2/start-hw-proxy.sh sw` 回旧软件代理）。
+- 上机部署：匿名 FTP（根目录即 `/mnt/mmc`，目标 `/nx-t-ui2/`）或 `tools/pipe.py deploy`（开发机起 HTTP
+  :8098，相机 `wget` 到 `/tmp` 临时目录 → `md5sum` 校验与本地一致 → 备份旧文件 → `mv` 成正式文件名 →
+  `chmod +x` → `sync` → 清理临时目录）。本次加固版用 `pipe.py deploy` 部署，上传/安装后 md5 均与本地一致；
+  随后 `--selftest` 确认硬件编码链与 SMA 回收正常。
 - 启动脚本（POSIX sh）：
   - `hw`（默认）：停掉 `:8081` 上监听的 `mjpeg_proxy` / `hwjpeg_proxy`（`netstat -ltnp` 取 PID +
     `/proc/<pid>/cmdline` 校验，不误杀其它服务），`cd /mnt/mmc/nx-t-ui2` 后
     `setsid nohup ./hwjpeg_proxy.arm 8081 1 70 25 80 --log /tmp/hwjpeg_proxy.log > /tmp/hwjpeg_proxy.out 2>&1 < /dev/null &`，
-    等 `:8081` 监听；若 `:8082` 未监听且 `start-ui.sh` 存在则顺带拉起（本次 `:8082` 已在跑，未动）。
+    等 `:8081` 监听；若 `:8082` 未监听且 `start-ui.sh` 存在则顺带拉起（本次重启后已先执行
+    `start-ui.sh` 拉起 :8082，切换时它已在跑）。
   - `sw`：停 `hwjpeg_proxy`，`cd /mnt/mmc` 后
     `setsid nohup ./mjpeg_proxy 8081 3 70 0 80 > /tmp/mjpeg_proxy.log 2>&1 < /dev/null &`，等 `:8081` 监听。
 - 只写 `/tmp` 与 `/mnt/mmc/nx-t-ui2/` 下的新文件名；未改 `/mnt/mmc/autoexec.sh`，未写系统分区，未碰 `/dev/s5p-mfc`。
 
 ## 切换、重启与回滚
 
-当前线上（2026-12-19 切换后）：`PID 3814 /mnt/mmc/nx-t-ui2/hwjpeg_proxy.arm` 监听 `:8081`，
-cmdline `./hwjpeg_proxy.arm 8081 1 70 25 80 --log /tmp/hwjpeg_proxy.log`；
-`:80`（PID 370）、`:8781`（PID 737）、`:8082`（PID 1412）保持原进程。
+当前线上（2026-12-19 16:20 加固版切换后）：`PID 1278 /mnt/mmc/nx-t-ui2/hwjpeg_proxy.arm`（md5
+`6ebe78414a0c2784c0f96d2febd7be08`）监听 `:8081`，cmdline
+`./hwjpeg_proxy.arm 8081 1 70 25 80 --log /tmp/hwjpeg_proxy.log`；`:80`（PID 372）、
+`:8781`（PID 743）、`:8082`（PID 2455，`start-ui.sh` 拉起）保持运行。
+旧版二进制备份：本机 `out/hwjpeg-proxy/hwjpeg_proxy.arm.bak_pretear` 与相机
+`/mnt/mmc/nx-t-ui2/hwjpeg_proxy.arm.bak-pretear`（均 md5 `d799a05b68e7c55d83968ed95f991ed9`）。
 
 ```sh
 # 切到硬件 JPEG 代理
@@ -151,10 +235,16 @@ sh /mnt/mmc/nx-t-ui2/start-hw-proxy.sh sw
    相机空闲内存只有 ~7 MB，若异常退出或 SMA delta 非 0，先回滚 `sw`，必要时重启相机再观察。
 5. **单观看端**：只能一个 `:8081` 客户端；多开标签页/刷新会让后连者排队等待。测试时先确认没人占用，
    不要踢掉用户连接。
-6. **fps 上限**：脚本参数 `fps=25`；实际 22~24 fps，受单核与发送耗时影响（`avg_send_us` 高时略降）。
-   q70→q75n 约 37 KB/帧；想更省带宽可显式传较小 q（映射见上），但网页默认 URL 不带 q，走进程默认 q=70。
-7. **日志**：`--log /tmp/hwjpeg_proxy.log` 追加写，stderr 另存 `/tmp/hwjpeg_proxy.out`（两者内容基本相同）；
-   每次连接结束一行 `conn end (...): ... frames=N (hw=.. sw=0 err=..) ...`，每 5 s 一行 `progress`。
+6. **fps 上限**：脚本参数 `fps=25`、`pace_ms=40`；加固版实测 **24.4~24.6 fps / 888~897 KB/s**
+   （中位 40ms、p90 45~47ms；`avg_send_us=1.5~2.7ms`，256KB `SO_SNDBUF`）。q70→q75n 约 37 KB/帧；
+   想更省带宽可显式传较小 q（映射见上），但网页默认 URL 不带 q，走进程默认 q=70。
+7. **割裂判定参数**：默认 `--settle-ms 25`（`NX_HW_SETTLE_MS`）；日志 `cap_reset` 大（>0）
+   且 `cap_lat_ms ≥ settle_ms + 10` 表示相机分段写入被正确捕捉；`cap_skip`/`cap_to` 应接近 0。
+   若日志 `cap_to` 持续增长（长时间无完整帧：静态场景或写入间隔 >25ms）可适当加大 `--settle-ms`
+   或排查相机；不建议把 `--settle-ms` 降到 20ms 以下（12ms 已证实会割裂）。
+8. **日志**：`--log /tmp/hwjpeg_proxy.log` 追加写，stderr 另存 `/tmp/hwjpeg_proxy.out`（两者内容基本相同）；
+   每次连接结束一行 `conn end (...): ... frames=N (hw=.. sw=0 err=..) ... cap_wait_ms=.. cap_lat_ms=..
+   cap_reset=.. cap_skip=.. cap_to=.. settle_ms=..`，每 5 s 一行 `progress`。
 
 ## 故障排查
 
@@ -178,6 +268,9 @@ grep -nE 'FAIL|error|errno|SIG|pausing|resuming' /tmp/hwjpeg_proxy.log
   （可能留下 IRQ 未释放），优先 `sw` / 重启相机。
 - 画面黑/无帧：先看 `di-camera-app` 是否一直占着 `/dev/d4_jpeg`（拍照或回放中），代理会暂停等待；
   退出拍照后应打印 `resuming`。仍无帧则检查 `/proc/<pid>/fd` 与 uptime 是否重启过。
+- 画面割裂排查：确认运行的是加固版（启动日志含 `sig_bands=8 ... settle_ms=25`，连接汇总含
+  `cap_reset/cap_lat_ms`）；若人为调低 `--settle-ms` 后复发，改回 25ms 或更高；日志里
+  `cap_reset` 接近 0 说明长时间静帧/采样未覆盖写入，应结合 `--verbose` 每帧 `wait_ms/cap_lat_ms` 判断。
 - 拍照失败或相机行为异常：立即 `sh /mnt/mmc/nx-t-ui2/start-hw-proxy.sh sw`，确认 `:8081` 恢复为
   `./mjpeg_proxy 8081 3 70 0 80`；若仍异常则重启相机（重启后默认就是软件代理）。
 - 清理临时文件：测试用的 `/tmp` 辅助文件已清理；保留运行日志 `/tmp/hwjpeg_proxy.log`、`/tmp/hwjpeg_proxy.out`。
