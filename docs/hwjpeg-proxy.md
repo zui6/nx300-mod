@@ -177,12 +177,16 @@ direct DMA 硬件 JPEG 读到的就是“上半新帧 + 下半旧帧/半成品�
 | 本地旧版备份 | `D:\nx300work\out\hwjpeg-proxy\hwjpeg_proxy.arm.bak_pretear` | 40788 | `d799a05b68e7c55d83968ed95f991ed9` |
 | 仓库源码（50fps 流畅版） | `remote/tools/camera/hwjpeg_proxy.c` | 57978 | `a1f7049bddddaef47582e34970f5db02` |
 | 仓库量化表 | `remote/tools/camera/qtables.h` | 13531 | `1f53df34b1d1a29bb180fe6c049412d8` |
-| 仓库脚本（50fps 流畅版） | `remote/tools/camera/start-hw-proxy.sh` | 4409 | `0298f21a26d9d9b3ec4ba19a49596bcc` |
+| 仓库脚本（50fps 流畅版 + 开机等待 120s） | `remote/tools/camera/start-hw-proxy.sh` | 4606 | `aac3e3c73e08d93eb0ecc6420da048ad` |
+| 仓库部署样例 autoexec（硬件优先持久化） | `remote/tools/camera/autoexec.sh` | 2129 | `00d2f73eacc8d11d1e7fa8ab88937979` |
 | 相机二进制（50fps 流畅版） | `/mnt/mmc/nx-t-ui2/hwjpeg_proxy.arm` | 41312 | `60f574d4ab597a0ed524418ddbaa0abf` |
 | 相机旧版备份（25fps 加固版） | `/mnt/mmc/nx-t-ui2/hwjpeg_proxy.arm.bak_settle25` | 41280 | `6ebe78414a0c2784c0f96d2febd7be08` |
 | 相机旧版备份 | `/mnt/mmc/nx-t-ui2/hwjpeg_proxy.arm.bak-pretear` | 40788 | `d799a05b68e7c55d83968ed95f991ed9` |
-| 相机脚本（50fps 流畅版） | `/mnt/mmc/nx-t-ui2/start-hw-proxy.sh` | 4409 | `0298f21a26d9d9b3ec4ba19a49596bcc` |
-| 相机旧脚本备份 | `/mnt/mmc/nx-t-ui2/start-hw-proxy.sh.bak_settle25` | 4224 | `f4c68fd0ceb3dbbf72eb2ab891251b60` |
+| 相机脚本（50fps 流畅版 + 开机等待 120s） | `/mnt/mmc/nx-t-ui2/start-hw-proxy.sh` | 4606 | `aac3e3c73e08d93eb0ecc6420da048ad` |
+| 相机旧脚本备份（10s wait） | `/mnt/mmc/nx-t-ui2/start-hw-proxy.sh.bak-20261219-10s` | 4409 | `0298f21a26d9d9b3ec4ba19a49596bcc` |
+| 相机旧脚本备份（25fps 版） | `/mnt/mmc/nx-t-ui2/start-hw-proxy.sh.bak_settle25` | 4224 | `f4c68fd0ceb3dbbf72eb2ab891251b60` |
+| 相机 autoexec（硬件优先持久化，保留 devpts+inetd） | `/mnt/mmc/autoexec.sh` | 2129 | `00d2f73eacc8d11d1e7fa8ab88937979` |
+| 相机 autoexec 改前备份（旧：4s 起旧软件代理） | `/mnt/mmc/autoexec.sh.bak-20261219-hwpersist` | 1539 | `e1f773a9d901a77df509c3bca4232e07` |
 | 旧软件代理（保留未动） | `/mnt/mmc/mjpeg_proxy` | 877532 | `428c22166c5cc9e4c9cfc62b05fc4f96` |
 
 - 源码先在远程构建机 `/home/zui/nx300build/hwjpeg-proxy/` 用 stock `libudd.so.3.1` 编译：
@@ -221,15 +225,32 @@ sh /mnt/mmc/nx-t-ui2/start-hw-proxy.sh hw
 sh /mnt/mmc/nx-t-ui2/start-hw-proxy.sh sw
 ```
 
-**相机重启后**：`/mnt/mmc/autoexec.sh` 未改动，仍会在启动 4 s 后自启旧软件代理
-（`./mjpeg_proxy 8081 3 70 0 80`，取景回落到 daemon `:80`）。要回到硬件模式需**手动**执行
-`sh /mnt/mmc/nx-t-ui2/start-hw-proxy.sh hw`；`:8082` 同理若未起可跑 `sh /mnt/mmc/nx-t-ui2/start-ui.sh`
-（hw 模式脚本也会检查并在未监听时拉起）。`/tmp/hwjpeg_proxy.log`、`/tmp/hwjpeg_proxy.out` 在 `/tmp` 下，重启即清空。
+**相机重启后（2026-12-19 起已自动持久化）**：`/mnt/mmc/autoexec.sh` 第 3 节已改为硬件优先
+（保留 telnet 必需的 `mount -t devpts none /dev/pts` 与 `inetd /mnt/mmc/remote/inetd.conf` 行）：
+启动约 6 s 后后台执行 `sh /mnt/mmc/nx-t-ui2/start-hw-proxy.sh hw`，成功则拉起 `:8081`
+硬件 50fps 代理并顺带 `start-ui.sh` 拉起 `:8082`；失败则回退旧软件代理
+`./mjpeg_proxy 8081 3 70 0 80`。已两次重启实测：自动得到 `hwjpeg_proxy`（约 47–48fps）与
+`:8082`，`autoexec.sh` md5 `00d2f73eacc8d11d1e7fa8ab88937979`、`start-hw-proxy.sh` md5
+`aac3e3c73e08d93eb0ecc6420da048ad`。
+
+- **开机早期慢启动**：实测开机后 `/dev/d4_sma` 分配可耗时约 **17 s**（日志停在 `sma allocated before`），
+  原脚本 `wait_listen` 只等 10 s 会误判失败并回退旧代理；已把等待放宽到最多 **120 s**（i<600×0.2s）。
+  运行期手动切换初始化仍 <1 s。
+- **禁用/回滚持久化**（三选一）：
+  1. 临时回旧软件代理：`sh /mnt/mmc/nx-t-ui2/start-hw-proxy.sh sw`（重启后仍会回硬件）；
+  2. 长期禁用硬件自启：`touch /mnt/mmc/nx-t-ui2/hwjpeg_proxy.DISABLED` 后重启（走旧 `mjpeg_proxy` 分支）；
+  3. 恢复旧 autoexec：`cp /mnt/mmc/autoexec.sh.bak-20261219-hwpersist /mnt/mmc/autoexec.sh && sync`（会回到
+     “4 s 自启旧软件代理、手动切 hw”的旧行为）。
+- **改 autoexec 的规定**（用户 2026-12-19 澄清）：可以改，但必须保留 `devpts` 挂载与 `inetd` 行；
+  改前备份为新文件名（不覆盖已有 `.bak-*`）、改后 `sh -n` 语法检查并核对关键行。
+- `/tmp/hwjpeg_proxy.log`、`/tmp/hwjpeg_proxy.out`、`/tmp/start-hw-proxy.out` 在 `/tmp` 下，重启即清空。
 
 ## 已知风险与限制
 
-1. **拍照共用 `/dev/d4_jpeg`**：`camera_busy()` 只能降概率；并发未验证。进程异常强杀在 `OPEN_IRQ` 之后
-   可能卡死拍照链路直到重启。拍照前先 `sw` 回滚最稳。
+1. **拍照共用 `/dev/d4_jpeg`**：`camera_busy()` 只能降概率；进程异常强杀在 `OPEN_IRQ` 之后
+   可能卡死拍照链路直到重启。拍照前先 `sw` 回滚最稳。2026-12-19 QView P1/P2 实测：保持 `:8081`
+   硬件代理（50fps）不切 `sw`，用 daemon `:80` 按键注入连续拍照 20+ 张（3:2 / 16:9 / 1:1 单拍与 8 张连拍、
+   另含 QView 注入注入期间），**未出现重启/卡死**，用户偏好默认不切软件流；如出现异常再回滚 `sw` 或重启。
 2. **仅 `scale=1`**：网页取景默认即 `scale=1`；其它 scale 在硬件模式下返回 400。
    需要其它 scale 时用 `--sw` 手动走软件 relay，或回滚 `sw`。
 3. **不自动降级**：硬件初始化失败直接退出，`:8081` 会没有监听（不会悄悄变慢）；`hw` 脚本会检测监听失败并打印日志尾部。

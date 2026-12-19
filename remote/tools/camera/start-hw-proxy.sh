@@ -74,8 +74,10 @@ stop_proxy() {
 }
 
 wait_listen() {
+    # 开机早期 /dev/d4_sma 分配可能很慢（实测 ~17s），原 10s 超时会被误判为失败并回退旧代理；
+    # 这里放宽到最多 120s，运行期正常初始化仍 <1s。
     i=0
-    while [ $i -lt 50 ]; do
+    while [ $i -lt 600 ]; do
         listening "$PORT" && return 0
         sleep 0.2 2>/dev/null || sleep 1
         i=$((i + 1))
