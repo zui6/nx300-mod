@@ -36,8 +36,8 @@ daemon `:80` 的 `/api/v1/liveview/jpeg`，帧率被网络/loopback 限制在 **
   吸收 WiFi 抖动下偶发的 ~35ms 阻塞写，避免打断取帧轮询。
 - **默认只走硬件**：`hw_init()` 失败直接报错退出，**绝不自动降级软件 relay**。软件 relay 只能手动
   `--sw` 或 `NX_HW_SW=1` 开启（支持 `scale!=1`）；硬件模式下 `scale!=1` 返回 400。
-  q 映射：`q<=42→q35n`、`<=56→q50n`、`<=68→q60n`、`<=78→q75n`、`<=84→q80n`、其余 `q85n`；
-  `--table NAME` 可强制指定量化表。
+  q 映射（2026-12-19 17:10 起）：`q<=42→q35n`、`<=56→q50n`、`<=68→q60n`、`<=70→q70n`、
+  `<=78→q75n`、`<=84→q80n`、其余 `q85n`（默认 q70→q70n）；`--table NAME` 可强制指定量化表。
 - **单观看端**：已有客户端连接时不再 `accept`，后来者留在监听队列，当前连接断开后才接下一个
   （和旧代理一致，避免第二个页面把画面挤黑）。发送超时 0.5 s，卡住的客户端会被丢弃。
 - **信号与资源**：`SIGTERM/SIGINT` 置停止标志 → 退出循环 → `SMA_FREE_PHYS` 归还两块 SMA、
@@ -172,14 +172,17 @@ direct DMA 硬件 JPEG 读到的就是“上半新帧 + 下半旧帧/半成品�
 
 | 位置 | 路径 | 大小 | md5 |
 |---|---|---|---|
-| 本地构建产物（加固版） | `D:\nx300work\out\hwjpeg-proxy\hwjpeg_proxy.arm` | 41280 | `6ebe78414a0c2784c0f96d2febd7be08` |
+| 本地构建产物（加固版，25fps 旧版） | `D:\nx300work\out\hwjpeg-proxy\hwjpeg_proxy.arm.bak_settle25` | 41280 | `6ebe78414a0c2784c0f96d2febd7be08` |
+| 本地构建产物（50fps 流畅版） | `D:\nx300work\out\hwjpeg-proxy\hwjpeg_proxy.arm` | 41312 | `60f574d4ab597a0ed524418ddbaa0abf` |
 | 本地旧版备份 | `D:\nx300work\out\hwjpeg-proxy\hwjpeg_proxy.arm.bak_pretear` | 40788 | `d799a05b68e7c55d83968ed95f991ed9` |
-| 仓库源码 | `remote/tools/camera/hwjpeg_proxy.c` | 57126 | `4d5a8306f1e086e2a4141a1de3df6b61` |
+| 仓库源码（50fps 流畅版） | `remote/tools/camera/hwjpeg_proxy.c` | 57978 | `a1f7049bddddaef47582e34970f5db02` |
 | 仓库量化表 | `remote/tools/camera/qtables.h` | 13531 | `1f53df34b1d1a29bb180fe6c049412d8` |
-| 仓库脚本 | `remote/tools/camera/start-hw-proxy.sh` | 4224 | `f4c68fd0ceb3dbbf72eb2ab891251b60` |
-| 相机二进制（加固版） | `/mnt/mmc/nx-t-ui2/hwjpeg_proxy.arm` | 41280 | `6ebe78414a0c2784c0f96d2febd7be08` |
+| 仓库脚本（50fps 流畅版） | `remote/tools/camera/start-hw-proxy.sh` | 4409 | `0298f21a26d9d9b3ec4ba19a49596bcc` |
+| 相机二进制（50fps 流畅版） | `/mnt/mmc/nx-t-ui2/hwjpeg_proxy.arm` | 41312 | `60f574d4ab597a0ed524418ddbaa0abf` |
+| 相机旧版备份（25fps 加固版） | `/mnt/mmc/nx-t-ui2/hwjpeg_proxy.arm.bak_settle25` | 41280 | `6ebe78414a0c2784c0f96d2febd7be08` |
 | 相机旧版备份 | `/mnt/mmc/nx-t-ui2/hwjpeg_proxy.arm.bak-pretear` | 40788 | `d799a05b68e7c55d83968ed95f991ed9` |
-| 相机脚本（未改） | `/mnt/mmc/nx-t-ui2/start-hw-proxy.sh` | 4224 | `f4c68fd0ceb3dbbf72eb2ab891251b60` |
+| 相机脚本（50fps 流畅版） | `/mnt/mmc/nx-t-ui2/start-hw-proxy.sh` | 4409 | `0298f21a26d9d9b3ec4ba19a49596bcc` |
+| 相机旧脚本备份 | `/mnt/mmc/nx-t-ui2/start-hw-proxy.sh.bak_settle25` | 4224 | `f4c68fd0ceb3dbbf72eb2ab891251b60` |
 | 旧软件代理（保留未动） | `/mnt/mmc/mjpeg_proxy` | 877532 | `428c22166c5cc9e4c9cfc62b05fc4f96` |
 
 - 源码先在远程构建机 `/home/zui/nx300build/hwjpeg-proxy/` 用 stock `libudd.so.3.1` 编译：
@@ -203,10 +206,10 @@ direct DMA 硬件 JPEG 读到的就是“上半新帧 + 下半旧帧/半成品�
 
 ## 切换、重启与回滚
 
-当前线上（2026-12-19 16:20 加固版切换后）：`PID 1278 /mnt/mmc/nx-t-ui2/hwjpeg_proxy.arm`（md5
-`6ebe78414a0c2784c0f96d2febd7be08`）监听 `:8081`，cmdline
-`./hwjpeg_proxy.arm 8081 1 70 25 80 --log /tmp/hwjpeg_proxy.log`；`:80`（PID 372）、
-`:8781`（PID 743）、`:8082`（PID 2455，`start-ui.sh` 拉起）保持运行。
+当前线上（2026-12-19 17:14 50fps 流畅版切换后）：`PID 2679 /mnt/mmc/nx-t-ui2/hwjpeg_proxy.arm`（md5
+`60f574d4ab597a0ed524418ddbaa0abf`）监听 `:8081`，cmdline
+`./hwjpeg_proxy.arm 8081 1 70 50 80 --settle-ms 12 --log /tmp/hwjpeg_proxy.log`；`:80`（PID 371）、
+`:8781`（PID 740）、`:8082`（PID 2228，`start-ui.sh` 拉起）保持运行。
 旧版二进制备份：本机 `out/hwjpeg-proxy/hwjpeg_proxy.arm.bak_pretear` 与相机
 `/mnt/mmc/nx-t-ui2/hwjpeg_proxy.arm.bak-pretear`（均 md5 `d799a05b68e7c55d83968ed95f991ed9`）。
 
@@ -274,3 +277,77 @@ grep -nE 'FAIL|error|errno|SIG|pausing|resuming' /tmp/hwjpeg_proxy.log
 - 拍照失败或相机行为异常：立即 `sh /mnt/mmc/nx-t-ui2/start-hw-proxy.sh sw`，确认 `:8081` 恢复为
   `./mjpeg_proxy 8081 3 70 0 80`；若仍异常则重启相机（重启后默认就是软件代理）。
 - 清理临时文件：测试用的 `/tmp` 辅助文件已清理；保留运行日志 `/tmp/hwjpeg_proxy.log`、`/tmp/hwjpeg_proxy.out`。
+
+
+## 2026-12-19 17:00~17:15 流畅度再优化：源实测 50fps，输出 25→50fps
+
+### 1) 取景源真实帧率实测（只读 /dev/mem 探针 `out/hwjpeg-opt/srcprobe.arm`，10 s）
+
+- 3 个 NV12 视频缓冲按 0→1→2 轮转，同一缓冲每 **60 ms** 被写一次，相邻两帧起始只隔 **20 ms**
+  → **相机取景源实际为 50 fps**（不是 25fps；此前“25fps 上限”是代理 fps=25 参数造成的）。
+- 每帧写入是一段 ~16 ms 的连续分段写入：episode 首末变化跨度为中位 **16 ms**（p90 17 / p95 18 / p99 22），
+  写完后到下一缓冲开始约 44 ms 空闲；帧内相邻签名变化间隔中位 2 ms、p90 4 ms、p95 4 ms、p99 6 ms，
+  仅约 0.6% 帧出现 17~29 ms 中途停顿（用户接受偶发轻微割裂）。
+- 探针轮询循环（sleep 1ms）实测平均 1.435 ms/次（含 50 us 签名读取），无需再细调轮询间隔。
+
+### 2) A/B 实验汇总（临时端口 `:8099`，8~10 s `stream_fps.py`/`measure_client.py`）
+
+| 配置(表/fps/settle/其他) | 客户端 fps | KB/s | avg_bytes | 间隔 中位/p90/max | proxy cap_lat / enc / send | 备注 |
+|---|---|---|---|---|---|---|
+| 旧版 q75n / 25 / 25 (线上 before) | 23~24.2 | 632~673 | 27~29 KB | 40 / 45~48 / 125 | 50~52 ms / 3.2 ms / 2.0 ms | 每2源帧取1帧 |
+| q75n / 25 / 12 | 24.0 | 656 | 27.1 KB | 40 / 51 / 94 | 36 ms / 3.1 / 1.4 | 延迟 -15ms |
+| q75n / 30 / 25 | 28~29 | 757~791 | 27.1 KB | 33 / 42~44 | 50 / 3.1 / 1.5 | pace 非整源，有抖动 |
+| q75n / 40 / 25 | 37 (收紧 pace 后 39) | 1000~1369 | 27~36 KB | 25 / 31~37 | 48 / 3.2 / 1.5~2.1 | 固定节拍网格后达设定值 |
+| q75n / 50 / 25 | 47 | 1244~1280 | 27 KB | 20 / 28~31 / 126 | 49 / 3.1~3.3 / 1.2~1.6 | 全速近 50fps |
+| q75n / 50 / 12 (固定节拍) | 47~48 | 1292~1623 | 27~35 KB | 19.5 / 30 / 107 | 28~32 / 3.1~3.4 / 1.6~2.6 | 高码率时 send 阻塞增多 |
+| q70n / 50 / 12 (固定节拍) | 47.5~49 | 1142~1383 | 23.8~29.5 KB | 19.5 / 25~30 / 115 | 28~35 / 3.0~3.3 / 1.2~1.4 | 码率余量大，选定 |
+| q60n / 50 / 12 (固定节拍) | 48.5~48.9 | 882~976 | 18.6~20.4 KB | 19.5 / 27~30 / 98~139 | 28~29 / 3.3~3.8 / 1.0~1.2 | 画质更低，fps 无明显更高 |
+| q80n / 50 / 12 | 47 | 1555 | 33.3 KB | 19 / 30 / 106 | 29 / 3.5 / 2.1 | 接近链路极限 |
+| q85n / 50 / 12 | 45 | 1881 | 42.4 KB | 19 / 32 / 120 | 31 / 3.4 / 3.8 | WiFi 上限~1.9 MB/s |
+| q70n / 50 / 15 | 48.8 | 1243 | 26.1 KB | 19.4 / 27.0 / 102 | 40 / 3.0 / 0.95 | 延迟比 settle12 高 ~6ms |
+| q70n / 50 / 12, sndbuf 128/512 | 47.2~47.3 | 1203~1206 | 26.1 KB | 19.5 / 30 / 106~119 | 32~36 / 3.4~3.8 / 1.6~1.7 | 与 256KB 无显著差别，保持 256 |
+| q70n / 50 / 12 + `ui_stream` 占用 | 49.16 | 1252 | 26.1 KB | 19.3 / 28 / 102 | 30~32 / 3.3~3.5 / 1.1 | OSD/ui_stream 活跃无可见影响 |
+
+- **延迟/观感**：`settle-ms 25→12` 把 cap_lat 从 50~52ms 降到 28~34ms（-15~19ms）；整帧 8 条带签名下
+  帧内写入间隔 p99=6ms、p90=4ms，12ms 窗口覆盖绝大多数写入，偶发 17~29ms 停顿仅影响单帧（用户接受）。
+- **节拍**：原 `g_next_frame_ms = now + pace` 在轮询抖动下逐帧漂移，设 40 实际只 37、设 50 只 47；
+  改为固定网格 `g_next_frame_ms += pace`（落后才重对齐）后设 40 达 39~40，设 50 达 47~49。
+- **量化表**：默认 q70 改映射 q70n（把已有 q70n 加入映射），比 q75n 省 12~26% 码率，50fps 下发送阻塞更少；
+  `--table q75n` 可随时恢复原画质（需接受 50fps 时 ~1.4~1.6MB/s 接近 WiFi 极限）。
+- **网络**：TCP_NODELAY 原本已有；SO_SNDBUF 128/256/512KB 实测帧率/间隔无明显差异，保持 256KB；
+  链路实测可到 ~1.9MB/s，但 >1.4MB/s 后 send_us 明显上升，50fps 默认 q70n 留余量。
+- 偶发 ~100ms 级停顿在 25/40/50fps、q50~q85n、128~512KB 下都会出现（约每 2~5 秒 1 次），
+  非本次参数引入；50fps 下其余帧间隔中位 19~20ms、p90 ~28~31ms，整体观感明显更连贯。
+
+### 3) 最终采用改动
+
+- `remote/tools/camera/hwjpeg_proxy.c`：
+  - `SETTLE_MS_DEF` 25→12（默认稳定窗 12ms，`--settle-ms` 可调回 25）；
+  - `pick_qtab` 增加 `q<=70 → q70n`（默认 q=70→q70n；q75n/q80n/q85n 映射不变）；
+  - 取帧节拍改为固定网格累加（消除 pace 漂移，达到设定 fps）；
+  - 新增 `--sndbuf KB`（默认 256，32..2048；实验/调试用，启动日志增 `sndbuf_kb=256`）。
+- `remote/tools/camera/start-hw-proxy.sh`：hw 启动参数改为
+  `./hwjpeg_proxy.arm 8081 1 70 50 80 --settle-ms 12 --log /tmp/hwjpeg_proxy.log`
+  （scale=1、q=70→q70n、50fps 上限、daemon :80）。
+- 部署记录：`/mnt/mmc/nx-t-ui2/hwjpeg_proxy.arm`（md5 `60f574d4ab597a0ed524418ddbaa0abf`，41312B）、
+  `/mnt/mmc/nx-t-ui2/start-hw-proxy.sh`（md5 `0298f21a26d9d9b3ec4ba19a49596bcc`，4409B）；
+  旧版备份 `hwjpeg_proxy.arm.bak_settle25`（`6ebe78414a0c2784c0f96d2febd7be08`，以及 pipe 自动备份
+  `.bak-20261219-171256`）、`start-hw-proxy.sh.bak_settle25`（`f4c68fd0ceb3dbbf72eb2ab891251b60`）。
+- 上机 `--selftest`：PASS（`direct=1 table=q70n settle_ms=12 sig_bands=8 sig_words=128`、
+  `buf=2 bytes=25885 total_us=3192 enc_us=3186 err=0x0`、`SMA_FREE_PHYS` 两块 ->0、`delta=0`、rc=0）。
+- 最终 `:8081/?scale=1` 实测 10 s（`measure_client.py`）：
+  **487 帧 / 48.40 fps / 1233 KB/s**，帧间隔 中位 19 ms / p90 31 ms / p95 40 ms / p99 87 ms / max 182 ms；
+  代理日志：`table=q70n frames=487 fps=48.21 avg_bytes=26074 kb_s=1227 avg_enc_us=3442 avg_send_us=1381
+  cap_wait_ms=11 cap_lat_ms=34 cap_reset=2251 cap_skip=6 cap_to=0 settle_ms=12`，`err=0`、无 FAIL。
+  启动行：`:8081 default scale=1 q=70 fps=50 ... settle_ms=12 ... pace_ms=20 sndbuf_kb=256`。
+- 相机状态：uptime 连续（无重启）、MemFree ~12 MB；`:80`(371)、`:8781`(740)、`:8082`(2228)、
+  `:8081`(2679) 正常；未改 autoexec.sh / 未写系统分区 / 未碰 `/dev/s5p-mfc` / 未做拍照测试。
+- 回滚方式：
+  ```sh
+  cp -p /mnt/mmc/nx-t-ui2/hwjpeg_proxy.arm.bak_settle25 /mnt/mmc/nx-t-ui2/hwjpeg_proxy.arm
+  cp -p /mnt/mmc/nx-t-ui2/start-hw-proxy.sh.bak_settle25 /mnt/mmc/nx-t-ui2/start-hw-proxy.sh
+  sync && sh /mnt/mmc/nx-t-ui2/start-hw-proxy.sh hw   # 回到 25fps/settle25/q75n(6ebe...)
+  # 或 sh /mnt/mmc/nx-t-ui2/start-hw-proxy.sh sw      # 回旧软件代理
+  ```
+  运行期想降回 25fps/更高画质：把脚本里的 `50` 改 `25`、去掉/调整 `--settle-ms 12`，或访问
+  `:8081/?table=q75n`；`--settle-ms 25` 恢复原来更低割裂风险的稳定窗。

@@ -12,7 +12,9 @@
 #     回滚到软件代理:
 #         sh /mnt/mmc/nx-t-ui2/start-hw-proxy.sh sw
 #   - 旧二进制 /mnt/mmc/mjpeg_proxy 原样保留，不覆盖、不删除。
-#   - hw 参数: 8081 1 70 25 80（scale=1 only，q=70 -> 硬件表 q75n，25fps 上限，daemon :80）;
+#   - hw 参数: 8081 1 70 50 80 --settle-ms 12（scale=1 only，q=70 -> 硬件表 q70n，
+#     50fps 上限（固定节拍网格，源实测 50fps），12ms 稳定窗；运行期想退回 25fps 把 50 改 25；
+#     回滚旧二进制用 hwjpeg_proxy.arm.bak_settle25）;
 #     日志 /tmp/hwjpeg_proxy.log（--log 追加）与 /tmp/hwjpeg_proxy.out。
 #   - 只停 :8081 上监听的 mjpeg_proxy / hwjpeg_proxy（netstat 取 PID + cmdline 校验），
 #     不碰 daemon :80 / :8781 / :8082 等其它服务。
@@ -93,7 +95,7 @@ case "$1" in
         [ -x "$DIR/hwjpeg_proxy.arm" ] || { echo "ERROR: $DIR/hwjpeg_proxy.arm 不存在或不可执行"; exit 1; }
         stop_proxy || exit 1
         cd "$DIR" || exit 1
-        setsid nohup ./hwjpeg_proxy.arm 8081 1 70 25 80 --log /tmp/hwjpeg_proxy.log \
+        setsid nohup ./hwjpeg_proxy.arm 8081 1 70 50 80 --settle-ms 12 --log /tmp/hwjpeg_proxy.log \
             > /tmp/hwjpeg_proxy.out 2>&1 < /dev/null &
         if wait_listen; then
             echo "OK: :$PORT 已切到 hwjpeg_proxy (hardware)"

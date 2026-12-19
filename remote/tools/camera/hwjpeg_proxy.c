@@ -3,7 +3,7 @@
  *
  * 浏览器 <--multipart/x-mixed-replace-- 本程序
  *    - scale=1（网页取景默认）直接读 /dev/mem 三个视频缓冲，用 DRIMe4 硬件 JPEG
- *      (/dev/d4_jpeg + libudd jpeg_encoder) 编码，默认 q70 映射到 q75n（30 KB/帧）。
+ *      (/dev/d4_jpeg + libudd jpeg_encoder) 编码，默认 q70 映射到 q70n（约 20~30 KB/帧）。
  *    - 默认仅走硬件路径：硬件初始化失败直接报错退出；硬件编码失败跳过本帧重试，
  *      绝不自动降级到软件 relay；scale!=1 返回 400。
  *    - 软件 relay 仅手动启用（--sw 或 NX_HW_SW=1）：走旧 mjpeg_proxy 链路，每帧
@@ -21,13 +21,14 @@
  *   hwjpeg_proxy <端口> [默认scale] [默认q] [fps] [daemon端口] [ui] [ui_ms]
  *   例: hwjpeg_proxy 8081 1 70 0 80
  * 额外选项:
- *   --table NAME   强制硬件量化表（q35n/q50n/q60n/q75n/q80n/q85n ...）
+ *   --table NAME   强制硬件量化表（q35n/q50n/q60n/q70n/q75n/q80n/q85n ...）
  *   --sw           手动启用软件 relay（不初始化硬件；仅此模式/环境变量可启用软件路径）
  *   --copy         禁用 --direct，走 /dev/mem -> SMA 拷贝
  *   --verbose      每帧日志
  *   --log PATH     日志同时追加写入 PATH（例如 /tmp/hwjpeg_proxy.log）
- *   --settle-ms N  整帧稳定判定窗口毫秒（默认 25；所有采样条带签名连续 N ms
+ *   --settle-ms N  整帧稳定判定窗口毫秒（默认 12；所有采样条带签名连续 N ms
  *                  不变才认为该缓冲这一帧写完）
+ *   --sndbuf KB    客户端连接 SO_SNDBUF（默认 256，32..2048）
  *   --selftest     单帧自检：初始化硬件 -> 取一帧稳定视频 -> 硬件编码一次 -> 打印字节数/
  *                  耗时 -> 释放全部资源退出（不监听端口；--out PATH 可保存 JPEG）
  *   --out PATH     --selftest 时把编码出的 JPEG 写到 PATH
@@ -45,7 +46,7 @@
  *     尾部先稳定而头/中/色度还在写，半成品帧被硬件编码 -> 水平撕裂/新旧帧拼接。
  *   - 现签名覆盖整帧 8 个分散的 2KB 条带（头/中/尾含 UV，每条带均匀采 16 个
  *     32 位字，共 128 字/缓冲，避免非缓存大读），要求所有条带签名连续稳定
- *     SETTLE_MS（默认 25ms，--settle-ms 可调）才确认完整；3 个缓冲中只取最新
+ *     SETTLE_MS（默认 12ms，--settle-ms 可调）才确认完整；3 个缓冲中只取最新
  *     一次变化且已确认完整的缓冲，宁可不发也不编码不稳定缓冲。连接汇总/日志
  *     输出稳定等待耗时、半成品重置次数、被丢弃旧帧数等统计。
  *
@@ -112,7 +113,7 @@ static const unsigned int g_buf_addrs[NUM_BUFS] = {
 #define SIG_BAND_BYTES  2048u
 #define SIG_WORDS_BAND  16
 #define SIG_WORDS       (SIG_BANDS * SIG_WORDS_BAND)   /* 128 字/缓冲 */
-#define SETTLE_MS_DEF   25
+#define SETTLE_MS_DEF   12
 
 struct sma_info { unsigned int addr; unsigned int size; };
 
@@ -142,6 +143,7 @@ static int g_allow_direct = 1;
 static const struct qtab_set *g_force_table_qs = NULL;
 static int g_hw_timeout = 2000;          /* libudd task[16]：2000 -> 每次等待 1s（HZ=200） */
 static int g_settle_ms = SETTLE_MS_DEF;  /* 整帧稳定窗口，--settle-ms 可调 */
+static int g_sndbuf_kb = 256;            /* 客户端连接 SO_SNDBUF，--sndbuf 可调（KB） */
 static int g_selftest = 0;
 static const char *g_out_path = NULL;
 static const char *g_log_path = NULL;
@@ -237,13 +239,14 @@ static const struct qtab_set *find_qtab(const char *name)
     return NULL;
 }
 
-/* q 参数 -> 硬件量化表（q=70 默认落到 q75n：30 KB/帧，实测 24.6 fps） */
+/* q 参数 -> 硬件量化表（q=70 落到 q70n：约 20~30 KB/帧，50fps 下更省带宽） */
 static const struct qtab_set *pick_qtab(int q)
 {
     if (g_force_table_qs) return g_force_table_qs;
     if (q <= 42) return find_qtab("q35n");
     if (q <= 56) return find_qtab("q50n");
     if (q <= 68) return find_qtab("q60n");
+    if (q <= 70) return find_qtab("q70n");
     if (q <= 78) return find_qtab("q75n");
     if (q <= 84) return find_qtab("q80n");
     return find_qtab("q85n");
@@ -521,7 +524,13 @@ static int wait_new_frame(int timeout_ms)
             cap_ok_total++;
             cap_last_latency_ms = lat;
             cap_last_wait_ms = now_ms - start_ms;
-            g_next_frame_ms = now_ms + (unsigned long)g_pace_ms;
+            if (g_pace_ms > 0) {
+                /* 固定节拍网格：以“上次计划时刻 + pace”为下一允许时刻，
+                   避免每次都对 now_ms 取整导致逐帧漂移、实际帧率低于设定值。 */
+                g_next_frame_ms += (unsigned long)g_pace_ms;
+                if (g_next_frame_ms <= now_ms)
+                    g_next_frame_ms = now_ms + (unsigned long)g_pace_ms;
+            }
             return best;
         }
         if (g_stop || now_ms >= deadline) {
@@ -1298,10 +1307,12 @@ int main(int argc, char **argv)
             if (g_hw_timeout < 200) g_hw_timeout = 200;
         } else if (!strcmp(argv[i], "--settle-ms") && i + 1 < argc) {
             g_settle_ms = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--sndbuf") && i + 1 < argc) {
+            g_sndbuf_kb = atoi(argv[++i]);
         } else if (argv[i][0] == '-' && argv[i][1] == '-') {
             LOG("usage: %s <port> [default_scale] [default_q] [fps] [daemon_port] [ui] [ui_ms] "
                 "[--table NAME] [--sw] [--copy] [--verbose] [--log PATH] [--settle-ms N] "
-                "[--selftest [--out PATH]] [--hw-timeout N]", argv[0]);
+                "[--sndbuf KB] [--selftest [--out PATH]] [--hw-timeout N]", argv[0]);
             return 2;
         } else if (npos < 8) {
             pos[npos++] = atoi(argv[i]);
@@ -1310,6 +1321,8 @@ int main(int argc, char **argv)
     if (g_hw_timeout < 200) g_hw_timeout = 200;
     if (g_settle_ms < 0) g_settle_ms = 0;
     if (g_settle_ms > 200) g_settle_ms = 200;
+    if (g_sndbuf_kb < 32) g_sndbuf_kb = 32;
+    if (g_sndbuf_kb > 2048) g_sndbuf_kb = 2048;
     if (g_log_path && *g_log_path) {
         g_log_fp = fopen(g_log_path, "a");
         if (!g_log_fp) LOG("warning: cannot open log file %s errno=%d", g_log_path, errno);
@@ -1403,10 +1416,10 @@ int main(int argc, char **argv)
         return 1;
     }
     LOG(":%d default scale=%d q=%d fps=%d daemon=%d ui=%d mode=%s direct=%d hw_timeout=%d "
-        "settle_ms=%d sig_bands=%d sig_words=%d pace_ms=%d",
+        "settle_ms=%d sig_bands=%d sig_words=%d pace_ms=%d sndbuf_kb=%d",
         port, g_default_scale, g_default_q, g_fps, g_daemon_port, g_ui,
         g_force_sw ? "software-relay(manual --sw)" : "hardware", g_direct, g_hw_timeout,
-        g_settle_ms, SIG_BANDS, SIG_WORDS, g_pace_ms);
+        g_settle_ms, SIG_BANDS, SIG_WORDS, g_pace_ms, g_sndbuf_kb);
 
     interval = g_fps > 0 ? 1.0 / g_fps : 0.0;
     next_t = now_sec();
@@ -1427,7 +1440,7 @@ int main(int argc, char **argv)
             int fd = accept(ls, NULL, NULL);
             /* 64KB 只够 1.7 帧，WiFi 抖动时 writev 阻塞会打断取帧轮询、
                随后稳定计时被迫重新开始而丢帧；256KB 吸收抖动减少 send 阻塞。 */
-            int on = 1, sz = 256 * 1024;
+            int on = 1, sz = g_sndbuf_kb * 1024;
             int s, q;
             const struct qtab_set *qs = NULL;
             if (fd < 0) {
