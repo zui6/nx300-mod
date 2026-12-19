@@ -1,0 +1,130 @@
+# LEGACY / SUPERSEDED — 旧路线 B（process_vm_writev）补丁，仅存档参考。
+# 首选改用 api_server_prefman.c.patch（prefman 主路线，含 prefman_ctl.c/.h）。
+# 两个补丁都修改 /api/v1/params/set，语义不同，勿同时应用。
+# （若工具不接受本注释前缀，可用 `git apply --exclude` 之类跳过，或直接从 `---` 行开始截取。）
+--- a/remote/daemon/api_server.c
++++ b/remote/daemon/api_server.c
+@@ -7,6 +7,7 @@
+ #include "liveview.h"
+ #include "screen_jpeg.h"
+ #include "params.h"
++#include "params_write.h"
+ #include "fields.h"
+ #include "names.h"
+ #include "mongoose.h"
+@@ -852,6 +853,7 @@
+         }
+         print_log("command = %s", command);
+         input_inject(command);
++        params_write_note_input(command);
+         /* 按键之后相机 UI 会变，标记一下，下一帧取景会重新抓 UI 层 */
+         ui_overlay_invalidate();
+ 
+@@ -926,6 +928,86 @@
+     return uri->len > prefix->len && memcmp(uri->p, prefix->p, prefix->len) == 0;
+ }
+ 
++static void send_json_body(struct mg_connection *nc, int code,
++                           const char *reason, const char *body)
++{
++    int len = (int) strlen(body);
++    mg_printf(nc, "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\n"
++                  "Cache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\n"
++                  "Content-Length: %d\r\n\r\n%s", code, reason, len, body);
++}
++
++/* M 档受护栏写入接口（草稿）：
++ *   POST /api/v1/params/set?field=<name>&value=<int>&confirm=1
++ *   GET  /api/v1/params/candidates   （只读：候选地址/当前值/是否解锁）
++ * 默认所有字段未解锁，params_write_set 会返回 403。 */
++static void handle_params_api(struct mg_connection *nc, struct http_message *hm,
++                              struct mg_str *func)
++{
++    if (mg_vcmp(func, "set") == 0) {
++        char field[32], valbuf[24], js[1024];
++        int value, confirm, i;
++
++        if (mg_vcmp(&hm->method, "POST") != 0) {
++            mg_printf(nc, "HTTP/1.1 405 Method Not Allowed\r\nAllow: POST\r\n"
++                          "Access-Control-Allow-Origin: *\r\nContent-Length: 0\r\n\r\n");
++            return;
++        }
++        memset(field, 0, sizeof(field));
++        memset(valbuf, 0, sizeof(valbuf));
++        if (mg_get_http_var(&hm->query_string, "field", field, sizeof(field)) <= 0 ||
++            mg_get_http_var(&hm->query_string, "value", valbuf, sizeof(valbuf)) <= 0) {
++            snprintf(js, sizeof(js),
++                     "{\"ok\":false,\"error\":\"field and value are required\"}");
++            send_json_body(nc, 400, "Bad Request", js);
++            return;
++        }
++        for (i = 0; field[i] != '\0'; i++) {
++            char c = field[i];
++            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) {
++                snprintf(js, sizeof(js),
++                         "{\"ok\":false,\"error\":\"invalid field name\"}");
++                send_json_body(nc, 400, "Bad Request", js);
++                return;
++            }
++        }
++        value = atoi(valbuf);
++        confirm = query_int(hm, "confirm", 0);
++        {
++            struct params_write_result r;
++            const char *err;
++            memset(&r, 0, sizeof(r));
++            params_write_set(field, value, confirm, &r);
++            err = r.error ? r.error : "";
++            snprintf(js, sizeof(js),
++                     "{\"ok\":%s,\"field\":\"%s\",\"requested\":%d,\"before\":%d,"
++                     "\"after\":%d,\"verified\":%s,\"rolled_back\":%s,"
++                     "\"rollback_needed\":%s,\"pid\":%d,\"addr\":%lu,"
++                     "\"error\":\"%s\"}",
++                     r.ok ? "true" : "false", r.field ? r.field : "",
++                     r.requested, r.before, r.after,
++                     r.verified ? "true" : "false",
++                     r.rolled_back ? "true" : "false",
++                     r.rollback_needed ? "true" : "false",
++                     r.pid, r.addr, err);
++            send_json_body(nc, r.status ? r.status : 500,
++                           r.status == 200 ? "OK" : "Error", js);
++        }
++        return;
++    }
++    if (mg_vcmp(func, "candidates") == 0) {
++        static char js[4096];
++        if (params_write_candidates_json(js, sizeof(js)) != 0) {
++            send_json_body(nc, 503, "Service Unavailable",
++                           "{\"error\":\"candidates unavailable\"}");
++        } else {
++            send_json_body(nc, 200, "OK", js);
++        }
++        return;
++    }
++    mg_printf(nc, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
++}
++
+ static void ev_handler(struct mg_connection *nc, int ev, void *p)
+ {
+     static const struct mg_str api_prefix = MG_MK_STR("/api/v1/");
+@@ -933,6 +1015,7 @@
+     static const struct mg_str liveview_prefix = MG_MK_STR("liveview/");
+     static const struct mg_str param_prefix = MG_MK_STR("/api/v1/param");
+ static const struct mg_str params_prefix = MG_MK_STR("/api/v1/params");
++    static const struct mg_str params_api_prefix = MG_MK_STR("params/");
+ static const struct mg_str fields_prefix = MG_MK_STR("/api/v1/fields");
+     static const struct mg_str osd_prefix = MG_MK_STR("osd/");
+     static const struct mg_str input_prefix = MG_MK_STR("input/");
+@@ -1062,7 +1145,11 @@
+             if (has_prefix(&hm->uri, &api_prefix)) {
+                 uri.p = hm->uri.p + api_prefix.len;
+                 uri.len = hm->uri.len - api_prefix.len;
+-                if (has_prefix(&uri, &camera_prefix)) {
++                if (has_prefix(&uri, &params_api_prefix)) {
++                    func.p = uri.p + params_api_prefix.len;
++                    func.len = uri.len - params_api_prefix.len;
++                    handle_params_api(nc, hm, &func);
++                } else if (has_prefix(&uri, &camera_prefix)) {
+                     func.p = uri.p + camera_prefix.len;
+                     func.len = uri.len - camera_prefix.len;
+                     handle_camera_api(nc, hm, &func);

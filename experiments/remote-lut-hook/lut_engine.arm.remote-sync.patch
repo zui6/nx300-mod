@@ -1,0 +1,25 @@
+--- lut_engine.arm.nx300-orig	2026-12-19 21:27:56.202913900 +0800
++++ lut_engine.arm.remote-sync	2026-12-19 21:28:13.708269300 +0800
+@@ -82,6 +82,13 @@
+         --look "$look" --strength "$strength" --session 1 || return $?
+     g=$(next_gen)
+     printf '%s %s %s\n' "$g" "$table" "$strength" > "$SEL" 2>/dev/null || :
++    # Same acknowledged RAM marker smartfilter-preview.sh writes. 8781's
++    # POST /api/v1/looks/select runs nx_lut_stage_with_strength() ->
++    # nx_lut_sync_preview_ex(), which invokes the staged
++    # smartfilter-preview.sh "sync" (S2 hot-apply of the new selection) only
++    # when this file reads "smartfilter". Without it remote select updates
++    # stills (RAM blob reads SEL) but liveview S2 keeps the old table.
++    printf 'smartfilter\n' > /var/run/nx300m-preview-backend 2>/dev/null || :
+     printf 'STAGED generation=%s strength=%s path=%s\n' "$g" "$strength" "$table"
+     ensure_photo_hook
+     return 0
+@@ -117,7 +124,7 @@
+     disable|off|stock)
+         [ -n "$PID" ] || exit 3
+         "$SF" restore --pid "$PID" --blob "$BLOB" || exit $?
+-        rm -f "$SEL" "$RAMTAB"
++        rm -f "$SEL" "$RAMTAB" /var/run/nx300m-preview-backend
+         printf 'STOCK_SELECTED\n'
+         ;;
+     status)

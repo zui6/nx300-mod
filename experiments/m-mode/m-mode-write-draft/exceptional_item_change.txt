@@ -1,0 +1,201 @@
+
+== UI_Set_Exceptional_Value_And_Dim_On_Item_Change @ 0x0016dbd8 (len 796) ==
+  0x0016dbd8: 00482de9 push     {fp, lr}
+  0x0016dbdc: 04b08de2 add      fp, sp, #4
+  0x0016dbe0: 08d04de2 sub      sp, sp, #8
+  0x0016dbe4: 08000be5 str      r0, [fp, #-8]
+  0x0016dbe8: 08301be5 ldr      r3, [fp, #-8]
+  0x0016dbec: 530053e3 cmp      r3, #0x53
+  0x0016dbf0: a300000a beq      #0x16de84  ; -> 0x16de84
+  0x0016dbf4: 530053e3 cmp      r3, #0x53
+  0x0016dbf8: 2900008a bhi      #0x16dca4  ; -> 0x16dca4
+  0x0016dbfc: 2b0053e3 cmp      r3, #0x2b
+  0x0016dc00: 9d00000a beq      #0x16de7c  ; -> 0x16de7c
+  0x0016dc04: 2b0053e3 cmp      r3, #0x2b
+  0x0016dc08: 0f00008a bhi      #0x16dc4c  ; -> 0x16dc4c
+  0x0016dc0c: 1b0053e3 cmp      r3, #0x1b
+  0x0016dc10: 0600008a bhi      #0x16dc30  ; -> 0x16dc30
+  0x0016dc14: 1a0053e3 cmp      r3, #0x1a
+  0x0016dc18: 5a00002a bhs      #0x16dd88
+  0x0016dc1c: 160053e3 cmp      r3, #0x16
+  0x0016dc20: 8900000a beq      #0x16de4c  ; -> 0x16de4c
+  0x0016dc24: 180053e3 cmp      r3, #0x18
+  0x0016dc28: 5400000a beq      #0x16dd80  ; -> 0x16dd80
+  0x0016dc2c: ac0000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016dc30: 250053e3 cmp      r3, #0x25
+  0x0016dc34: 5500000a beq      #0x16dd90  ; -> 0x16dd90
+  0x0016dc38: 2a0053e3 cmp      r3, #0x2a
+  0x0016dc3c: 5f00000a beq      #0x16ddc0  ; -> 0x16ddc0
+  0x0016dc40: 240053e3 cmp      r3, #0x24
+  0x0016dc44: 5b00000a beq      #0x16ddb8  ; -> 0x16ddb8
+  0x0016dc48: a50000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016dc4c: 4b0053e3 cmp      r3, #0x4b
+  0x0016dc50: 6a00000a beq      #0x16de00  ; -> 0x16de00
+  0x0016dc54: 4b0053e3 cmp      r3, #0x4b
+  0x0016dc58: 0600008a bhi      #0x16dc78  ; -> 0x16dc78
+  0x0016dc5c: 3a0053e3 cmp      r3, #0x3a
+  0x0016dc60: 7900000a beq      #0x16de4c  ; -> 0x16de4c
+  0x0016dc64: 4a0053e3 cmp      r3, #0x4a
+  0x0016dc68: 5e00000a beq      #0x16dde8  ; -> 0x16dde8
+  0x0016dc6c: 370053e3 cmp      r3, #0x37
+  0x0016dc70: 4c00000a beq      #0x16dda8  ; -> 0x16dda8
+  0x0016dc74: 9a0000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016dc78: 4e0053e3 cmp      r3, #0x4e
+  0x0016dc7c: 5300000a beq      #0x16ddd0  ; -> 0x16ddd0
+  0x0016dc80: 4e0053e3 cmp      r3, #0x4e
+  0x0016dc84: 0200008a bhi      #0x16dc94  ; -> 0x16dc94
+  0x0016dc88: 4d0053e3 cmp      r3, #0x4d
+  0x0016dc8c: 4700000a beq      #0x16ddb0  ; -> 0x16ddb0
+  0x0016dc90: 930000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016dc94: 500053e3 cmp      r3, #0x50
+  0x0016dc98: 4a00000a beq      #0x16ddc8  ; -> 0x16ddc8
+  0x0016dc9c: 510053e3 cmp      r3, #0x51
+  0x0016dca0: 8f0000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016dca4: 7f0053e3 cmp      r3, #0x7f
+  0x0016dca8: 5c00000a beq      #0x16de20  ; -> 0x16de20
+  0x0016dcac: 7f0053e3 cmp      r3, #0x7f
+  0x0016dcb0: 1700008a bhi      #0x16dd14  ; -> 0x16dd14
+  0x0016dcb4: 670053e3 cmp      r3, #0x67
+  0x0016dcb8: 5f00000a beq      #0x16de3c  ; -> 0x16de3c
+  0x0016dcbc: 670053e3 cmp      r3, #0x67
+  0x0016dcc0: 0700008a bhi      #0x16dce4  ; -> 0x16dce4
+  0x0016dcc4: 570053e3 cmp      r3, #0x57
+  0x0016dcc8: 6100000a beq      #0x16de54  ; -> 0x16de54
+  0x0016dccc: 570053e3 cmp      r3, #0x57
+  0x0016dcd0: 8000003a blo      #0x16ded8
+  0x0016dcd4: 593043e2 sub      r3, r3, #0x59
+  0x0016dcd8: 010053e3 cmp      r3, #1
+  0x0016dcdc: 7f00008a bhi      #0x16dee0  ; -> 0x16dee0
+  0x0016dce0: 440000ea b        #0x16ddf8  ; -> 0x16ddf8
+  0x0016dce4: 720053e3 cmp      r3, #0x72
+  0x0016dce8: 4000000a beq      #0x16ddf0  ; -> 0x16ddf0
+  0x0016dcec: 720053e3 cmp      r3, #0x72
+  0x0016dcf0: 0200008a bhi      #0x16dd00  ; -> 0x16dd00
+  0x0016dcf4: 6f0053e3 cmp      r3, #0x6f
+  0x0016dcf8: 5100000a beq      #0x16de44  ; -> 0x16de44
+  0x0016dcfc: 780000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016dd00: 7d0053e3 cmp      r3, #0x7d
+  0x0016dd04: 7100000a beq      #0x16ded0  ; -> 0x16ded0
+  0x0016dd08: 7e0053e3 cmp      r3, #0x7e
+  0x0016dd0c: 3d00000a beq      #0x16de08  ; -> 0x16de08
+  0x0016dd10: 730000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016dd14: b30053e3 cmp      r3, #0xb3
+  0x0016dd18: 5f00000a beq      #0x16de9c  ; -> 0x16de9c
+  0x0016dd1c: b30053e3 cmp      r3, #0xb3
+  0x0016dd20: 0600008a bhi      #0x16dd40  ; -> 0x16dd40
+  0x0016dd24: 810053e3 cmp      r3, #0x81
+  0x0016dd28: 3e00000a beq      #0x16de28  ; -> 0x16de28
+  0x0016dd2c: 810053e3 cmp      r3, #0x81
+  0x0016dd30: 3600003a blo      #0x16de10
+  0x0016dd34: 870053e3 cmp      r3, #0x87
+  0x0016dd38: 3600000a beq      #0x16de18  ; -> 0x16de18
+  0x0016dd3c: 680000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016dd40: ab2300e3 movw     r2, #0x3ab
+  0x0016dd44: 020053e1 cmp      r3, r2
+  0x0016dd48: 3800000a beq      #0x16de30  ; -> 0x16de30
+  0x0016dd4c: ab2300e3 movw     r2, #0x3ab
+  0x0016dd50: 020053e1 cmp      r3, r2
+  0x0016dd54: 0200008a bhi      #0x16dd64  ; -> 0x16dd64
+  0x0016dd58: 3a0e53e3 cmp      r3, #0x3a0
+  0x0016dd5c: 4c00000a beq      #0x16de94  ; -> 0x16de94
+  0x0016dd60: 5f0000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016dd64: 042400e3 movw     r2, #0x404
+  0x0016dd68: 020053e1 cmp      r3, r2
+  0x0016dd6c: 5100000a beq      #0x16deb8  ; -> 0x16deb8
+  0x0016dd70: 222400e3 movw     r2, #0x422
+  0x0016dd74: 020053e1 cmp      r3, r2
+  0x0016dd78: 5200000a beq      #0x16dec8  ; -> 0x16dec8
+  0x0016dd7c: 580000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016dd80: f6fcffeb bl       #0x16d160
+  0x0016dd84: 560000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016dd88: 00fdffeb bl       #0x16d190
+  0x0016dd8c: 540000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016dd90: e03200e3 movw     r3, #0x2e0
+  0x0016dd94: 323040e3 movt     r3, #0x32
+  0x0016dd98: 0020a0e3 mov      r2, #0
+  0x0016dd9c: 0020c3e5 strb     r2, [r3]
+  0x0016dda0: 1ffdffeb bl       #0x16d224
+  0x0016dda4: 4e0000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016dda8: 2efdffeb bl       #0x16d268
+  0x0016ddac: 4c0000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016ddb0: 3bfdffeb bl       #0x16d2a4
+  0x0016ddb4: 4a0000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016ddb8: 3dfdffeb bl       #0x16d2b4
+  0x0016ddbc: 480000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016ddc0: 4efdffeb bl       #0x16d300
+  0x0016ddc4: 460000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016ddc8: 54fdffeb bl       #0x16d320
+  0x0016ddcc: 440000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016ddd0: e03200e3 movw     r3, #0x2e0
+  0x0016ddd4: 323040e3 movt     r3, #0x32
+  0x0016ddd8: 0120a0e3 mov      r2, #1
+  0x0016dddc: 0020c3e5 strb     r2, [r3]
+  0x0016dde0: 55fdffeb bl       #0x16d33c
+  0x0016dde4: 3e0000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016dde8: 5dfdffeb bl       #0x16d364
+  0x0016ddec: 3c0000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016ddf0: e3fdffeb bl       #0x16d584
+  0x0016ddf4: 3a0000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016ddf8: 5dfdffeb bl       #0x16d374
+  0x0016ddfc: 380000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016de00: e5fdffeb bl       #0x16d59c
+  0x0016de04: 360000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016de08: eefdffeb bl       #0x16d5c8
+  0x0016de0c: 340000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016de10: 93feffeb bl       #0x16d864
+  0x0016de14: 320000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016de18: d7feffeb bl       #0x16d97c
+  0x0016de1c: 300000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016de20: e4feffeb bl       #0x16d9b8
+  0x0016de24: 2e0000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016de28: fefeffeb bl       #0x16da28
+  0x0016de2c: 2c0000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016de30: 0000a0e3 mov      r0, #0
+  0x0016de34: fffeffeb bl       #0x16da38
+  0x0016de38: 290000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016de3c: 23ffffeb bl       #0x16dad0
+  0x0016de40: 270000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016de44: bdf5ffeb bl       #0x16b540
+  0x0016de48: 250000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016de4c: bcefffeb bl       #0x169d44
+  0x0016de50: 230000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016de54: 5700a0e3 mov      r0, #0x57
+  0x0016de58: eee9ffeb bl       #0x168618  ; _Z12UI_Get_Value14eUI_VALUE_ITEM
+  0x0016de5c: 0030a0e1 mov      r3, r0
+  0x0016de60: 0320a0e1 mov      r2, r3
+  0x0016de64: 603000e3 movw     r3, #0x60
+  0x0016de68: 4e3040e3 movt     r3, #0x4e
+  0x0016de6c: 002083e5 str      r2, [r3]
+  0x0016de70: ddeeffeb bl       #0x1699ec
+  0x0016de74: 75eeffeb bl       #0x169850
+  0x0016de78: 190000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016de7c: 3ff3ffeb bl       #0x16ab80
+  0x0016de80: 170000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016de84: edf4ffeb bl       #0x16b240
+  0x0016de88: b1f5ffeb bl       #0x16b554
+  0x0016de8c: abf4ffeb bl       #0x16b140
+  0x0016de90: 130000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016de94: 68fbffeb bl       #0x16cc3c
+  0x0016de98: 110000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016de9c: d2eeffeb bl       #0x1699ec
+  0x0016dea0: 00faffeb bl       #0x16c6a8
+  0x0016dea4: 1ff1ffeb bl       #0x16a328
+  0x0016dea8: 0300a0e3 mov      r0, #3
+  0x0016deac: 30edffeb bl       #0x169374  ; _Z22ClearTemporaryUserDatai
+  0x0016deb0: 60f6ffeb bl       #0x16b838
+  0x0016deb4: 0a0000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016deb8: 5cf0ffeb bl       #0x16a030
+  0x0016debc: 79f9ffeb bl       #0x16c4a8
+  0x0016dec0: a6fcffeb bl       #0x16d160
+  0x0016dec4: 060000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016dec8: 04ffffeb bl       #0x16dae0
+  0x0016decc: 040000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016ded0: 1af6ffeb bl       #0x16b740
+  0x0016ded4: 020000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016ded8: 0000a0e1 mov      r0, r0
+  0x0016dedc: 000000ea b        #0x16dee4  ; -> 0x16dee4
+  0x0016dee0: 0000a0e1 mov      r0, r0
+  0x0016dee4: 08001be5 ldr      r0, [fp, #-8]
+  0x0016dee8: 8ee8ffeb bl       #0x168128  ; _Z29UI_Excute_Apex_On_Item_Changem
+  0x0016deec: 04d04be2 sub      sp, fp, #4
+  0x0016def0: 0088bde8 pop      {fp, pc}

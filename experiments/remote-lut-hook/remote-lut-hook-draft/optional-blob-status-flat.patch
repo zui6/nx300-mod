@@ -1,0 +1,41 @@
+Optional draft (NOT required for remote LUT select). Makes the NX300 photo
+RAM blob publish /var/run/nx300m-lut-status.json as one flat JSON object so
+the old 8781 lk_observe() (looks.h:40-79) can parse it and report
+status.current_camera/selection_matches/forwarded instead of always
+false/null.
+
+Base: D:\nx300work\nx300-mod\lut-port\blob\lut_ram_blob.c (blob 106,496 B,
+matches /mnt/mmc/nx-t/blob.bin size on the camera as of 2026-12-19).
+This keeps exactly the 8 keys required by lk_observe()'s (seen&255U)==255U
+(generation, active, forwarded_mask, stage, composition, guest_pid, root,
+selection_path) plus strength/image_verified; the nested "stats":{...}
+object is the only thing the old parser cannot cross.
+
+NOT built locally. Rebuild on the build box (clang/lld + pyelftools, see
+blob/blob.yml / blob/build_lut_ram_blob.py):
+  python3 tools/build_lut_ram_blob.py --output-dir out
+  # then verify build tag/header match (runtime/lut_ram_blob_build.h) and
+  # re-verify the existing photo LUT before replacing /mnt/mmc/nx-t/blob.bin.
+Risk: rebuilding changes the blob build tag; loader admission/identity
+re-checks and the whole panel/photo LUT path must be re-accepted. Do this
+only after Phase 1/2 are stable, or fold it into a later loader rebuild.
+
+--- a/blob/lut_ram_blob.c
++++ b/blob/lut_ram_blob.c
+@@ -330,17 +330,7 @@
+     p=append(p,s->active?"forwarded-to-stock-api":s->composed==TABLE_ERROR?"invalid-or-unreadable-table":"stock");
+     p=append(p,"\",\"composition\":\"");
+     p=append(p,s->active&&s->composed==COMPOSED?"after-stock-3d-lut":"direct");
+-    p=append(p,"\",\"image_verified\":false,\"loader\":\"ram-blob\",\"stats\":{\"updates\":");
+-    p=number(p,s->stat_updates);
+-    p=append(p,",\"ipcs_completes\":");p=number(p,s->stat_ipcs_completes);
+-    p=append(p,",\"publishes\":");p=number(p,s->stat_publishes);
+-    p=append(p,",\"publish_skips\":");p=number(p,cache->skips);
+-    p=append(p,",\"branch\":");p=number(p,s->source_branch);
+-    p=append(p,",\"cache_reads\":");p=number(p,s->stat_reads);
+-    p=append(p,"}}\n");
++    /* Flat object only: old 8781 lk_observe() cannot parse nested objects. */
++    p=append(p,"\",\"image_verified\":false,\"loader\":\"ram-blob\"}\n");
+     char *q=append(temp,"/var/run/nx300m-lut-ram-");q=number(q,s->tid);append(q,".tmp");
+     if(write_file(temp,text,(unsigned)(p-text))) return;
+     if(sys3(38,(int)temp,(int)"/var/run/nx300m-lut-status.json",0)) return;

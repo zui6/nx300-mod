@@ -1,0 +1,102 @@
+Subject: [PATCH draft] 8781 lut_engine_shared.h: accept NX300 1.45 RAM LUT hook markers
+
+Offline draft for plan option B (only needed if the no-recompile adapter in
+lut-hook-adapter.sh is blocked by root mismatch or shim marker dependence, or
+if you are rebuilding 8781 for P5 anyway).
+
+Context: upstream nx_lut_hook_binding_ready() sends any existing
+/var/run/nx300m-lut-ram-hook into nx_lut_ram_hook_ready(), which hardcodes
+NX300M 1.15 blob build tag and libiq offsets. NX300 1.45's loader publishes
+the same marker with build tag 3954925226 and different libiq offsets, so
+NX300 always fails the upstream check. This fallback verifies the resident
+NX300 blob header/config and its anonymous mapping using the marker's own
+region, without NX300M library-offset assumptions.
+
+NOT compiled locally. Apply to nx300m-mod (or nx300-mod/upstream/nx300m-mod):
+  git apply 8781-nx300-ram-hook.patch
+Build on the Debian ARM build box (see repo docs / tools):
+  - nx300-mod/tools/box/nxbuild.sh (NX300 ABI recipe; sources list per
+    upstream tools/build_gallery_share.py:88-107 for remote.c + mongoose +
+    metol compat + camera libs)
+  - or upstream tools/build_lut_mod.py / build_hook_modules.py
+Then re-verify :8781 existing routes (gallery/input/osd/keep_alive) and
+/api/v1/looks before replacing the old 705,216-byte binary; keep .bak.
+
+--- a/mod/metol/lut_engine_shared.h
++++ b/mod/metol/lut_engine_shared.h
+@@ -32,6 +32,7 @@
+ #define NX_LUT_SESSION "/var/run/nx300m-lut-selection-session"
+ #define NX_LUT_MAX_LOOKS 256
+ #define NX_LUT_RAM_MARKER "/var/run/nx300m-lut-ram-hook"
++#define NX_LUT_RAM_BUILD_NX300 3954925226U
+ #define NX_LUT_JOURNAL "/var/run/nx300m-lut-journal.log"
+ /* Deferred preview sync owed by an apply made while the stock UI was in
+  * playback or a menu (no live view to attach to). RAM state, one line:
+@@ -1463,9 +1464,64 @@
+     }
+     close(fd);return ok;
+ }
++/* NX300 1.45 port: same marker ABI as NX300M, but the resident NX300 blob
++ * has build tag 3954925226 and NX300 libiq offsets. Verify the resident
++ * header/config and its private anonymous mapping at the marker's region;
++ * do not apply NX300M build/offset/maps constants. */
++static inline int nx_lut_ram_hook_ready_nx300(int camera_pid,int host_pid,const char *root) {
++    FILE *in=fopen(NX_LUT_RAM_MARKER,"r");if (!in) return 0;
++    char marker[384];size_t bytes=fread(marker,1,sizeof marker-1,in);int extra=fgetc(in),failed=ferror(in);fclose(in);
++    if (extra!=EOF || failed || !bytes) return 0;
++    marker[bytes]=0;if (strlen(marker)!=bytes) return 0;
++    char *f[6],*p=marker;int count=0;
++    while (*p) {
++        while (isspace((unsigned char)*p)) p++;
++        if (!*p) break;
++        if (count==6) return 0;
++        f[count++]=p;
++        while (*p && !isspace((unsigned char)*p)) p++;
++        if (*p) *p++=0;
++    }
++    unsigned int pid=0,base=0,size=0;unsigned long long start=0,actual_start=0;
++    if (count!=5 || !nx_lut_uint(f[0],&pid) || pid!=(unsigned int)camera_pid ||
++        !nx_lut_u64(f[1],&start) || !start || !root || strcmp(root,f[2]) ||
++        !nx_lut_uint(f[3],&base) || !base || base%4096 ||
++        !nx_lut_uint(f[4],&size) || !size || size>1024*1024 || size%4096 || base>UINT_MAX-size ||
++        !nx_lut_starttime(host_pid,&actual_start) || start!=actual_start) return 0;
++    char file[64];snprintf(file,sizeof file,"/proc/%d/mem",host_pid);
++    int fd=open(file,O_RDONLY);if (fd<0) return 0;
++    struct nx_lut_ram_header h;struct nx_lut_ram_config config;int ok=0;
++    if (!nx_lut_mem(fd,base,&h,sizeof h)) goto done;
++    if (h.magic!=NX_LUT_RAM_MAGIC || h.abi!=NX_LUT_RAM_ABI || h.reserved[3]!=NX_LUT_RAM_BUILD_NX300 ||
++        h.blob_size!=size || h.code_size!=h.data_offset || h.data_offset<4096 || h.data_offset>=size ||
++        h.data_offset%4096 || h.data_size!=size-h.data_offset || h.config_size!=sizeof config ||
++        h.config_offset<h.data_offset || h.config_offset%4 || h.config_offset>size-sizeof config) goto done;
++    if (!nx_lut_mem(fd,base+h.config_offset,&config,sizeof config)) goto done;
++    if (config.abi!=NX_LUT_RAM_ABI || config.size!=sizeof config || config.enabled!=1 ||
++        !memchr(config.root,0,sizeof config.root) || strcmp(config.root,root) ||
++        config.original_reset-config.original_update!=0x4cU ||
++        config.lut_vptr-config.original_update!=(0x3bed08U-0x350a88U) ||
++        config.factory_red-config.original_update!=(3583688U-3476104U)) goto done;
++    snprintf(file,sizeof file,"/proc/%d/maps",host_pid);in=fopen(file,"r");if (!in) goto done;
++    char line[1024];unsigned int seen=0;
++    while (fgets(line,sizeof line,in)) {
++        unsigned long long lo,hi,offset,inode;unsigned int major,minor;char perm[5],path[512]="";
++        int n=sscanf(line,"%llx-%llx %4s %llx %x:%x %llu %511[^\n]",&lo,&hi,perm,&offset,&major,&minor,&inode,path);
++        if (n<7) continue;
++        char *name=path;while (*name==' ') name++;
++        int anonymous=!inode && (!*name || !strncmp(name,"[anon:",6));
++        if (anonymous && !strcmp(perm,"r-xp") && lo<=base && hi>=(unsigned long long)base+h.code_size) seen|=1;
++        if (anonymous && !strcmp(perm,"rw-p") && lo<=(unsigned long long)base+h.data_offset && hi>=(unsigned long long)base+size) seen|=2;
++    }
++    ok=!ferror(in) && (seen&3U)==3U;fclose(in);
++done:
++    close(fd);return ok;
++}
+ static inline int nx_lut_hook_binding_ready(int camera_pid,int host_pid,const char *root) {
+     struct stat state;
+-    if (!lstat(NX_LUT_RAM_MARKER,&state)) return nx_lut_ram_hook_ready(camera_pid,host_pid,root);
++    if (!lstat(NX_LUT_RAM_MARKER,&state))
++        return nx_lut_ram_hook_ready(camera_pid,host_pid,root) ||
++               nx_lut_ram_hook_ready_nx300(camera_pid,host_pid,root);
+     return errno==ENOENT; /* Existing preload hook protocol is unchanged. */
+ }
+ static inline int nx_lut_so_mapped(int pid) {
+-- 
+2.39.0

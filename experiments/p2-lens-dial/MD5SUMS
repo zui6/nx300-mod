@@ -1,0 +1,5 @@
+f0ba6f2ad9823c91c66e60e9d4ac78f1  manual_lens_release.sh
+bc24d5306528be523f9500c47d87c88d  probe_p2_readonly.sh
+a3a13aa92fe479131f036805b95bcc60  mode_dial_ctl.sh
+e3a6da3a9054a1c5c6456cfc571a21fe  rollback_p2.sh
+f7709beab3143addbf1b6bab04dfed28  deploy_p2.sh

@@ -1,0 +1,15 @@
+--- smartfilter-preview.sh.nx300-orig	2026-12-19 21:28:16.467903500 +0800
++++ smartfilter-preview.sh.remote-stock	2026-12-19 21:28:19.835661500 +0800
+@@ -49,6 +49,12 @@
+             read -r generation path strength < "$SEL" || exit 4
+             [ -r "$path" ] || exit 4
+             apply_table "$path" "$(selection_look "$path")" "${strength:-100}"
++        else
++            # 8781 POST /api/v1/looks/stock removes SEL and then calls this
++            # sync; disarm S2 as well so liveview does not keep the old table.
++            # (Same command as "stop"/"restore".)
++            "$SF" restore --pid "$PID" --blob "$BLOB" || exit $?
++            rm -f "$MARKER"
+         fi
+         exit 0
+         ;;

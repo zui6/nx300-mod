@@ -1,0 +1,194 @@
+
+== set_ev @ 0x00091fbc (len 768) ==
+  0x00091fbc: 10482de9 push     {r4, fp, lr}
+  0x00091fc0: 08b08de2 add      fp, sp, #8
+  0x00091fc4: 6cd04de2 sub      sp, sp, #0x6c
+  0x00091fc8: 70000be5 str      r0, [fp, #-0x70]
+  0x00091fcc: ba2300eb bl       #0x9aebc  ; _ZN18CAPPGUIPreviewView15IsBottomBarHideEv
+  0x00091fd0: 0030a0e1 mov      r3, r0
+  0x00091fd4: 000053e3 cmp      r3, #0
+  0x00091fd8: 0400001a bne      #0x91ff0  ; -> 0x91ff0
+  0x00091fdc: 3f0ea0e3 mov      r0, #0x3f0
+  0x00091fe0: 8c5903eb bl       #0x168618  ; _Z12UI_Get_Value14eUI_VALUE_ITEM
+  0x00091fe4: 0030a0e1 mov      r3, r0
+  0x00091fe8: 010053e3 cmp      r3, #1
+  0x00091fec: 0100001a bne      #0x91ff8  ; -> 0x91ff8
+  0x00091ff0: 0130a0e3 mov      r3, #1
+  0x00091ff4: 000000ea b        #0x91ffc  ; -> 0x91ffc
+  0x00091ff8: 0030a0e3 mov      r3, #0
+  0x00091ffc: 000053e3 cmp      r3, #0
+  0x00092000: aa00001a bne      #0x922b0  ; -> 0x922b0
+  0x00092004: b72300eb bl       #0x9aee8  ; _ZN18CAPPGUIPreviewView18IsRecordingStartedEv
+  0x00092008: 0030a0e1 mov      r3, r0
+  0x0009200c: 013023e2 eor      r3, r3, #1
+  0x00092010: 7330efe6 uxtb     r3, r3
+  0x00092014: 000053e3 cmp      r3, #0
+  0x00092018: 0600000a beq      #0x92038  ; -> 0x92038
+  0x0009201c: 3f0ea0e3 mov      r0, #0x3f0
+  0x00092020: 7c5903eb bl       #0x168618  ; _Z12UI_Get_Value14eUI_VALUE_ITEM
+  0x00092024: 0030a0e1 mov      r3, r0
+  0x00092028: 060053e3 cmp      r3, #6
+  0x0009202c: 0100001a bne      #0x92038  ; -> 0x92038
+  0x00092030: 0130a0e3 mov      r3, #1
+  0x00092034: 000000ea b        #0x9203c  ; -> 0x9203c
+  0x00092038: 0030a0e3 mov      r3, #0
+  0x0009203c: 000053e3 cmp      r3, #0
+  0x00092040: 0700000a beq      #0x92064  ; -> 0x92064
+  0x00092044: 543608e3 movw     r3, #0x8654
+  0x00092048: 333040e3 movt     r3, #0x33
+  0x0009204c: 003093e5 ldr      r3, [r3]
+  0x00092050: 993f83e2 add      r3, r3, #0x264
+  0x00092054: 023083e2 add      r3, r3, #2
+  0x00092058: 0300a0e1 mov      r0, r3
+  0x0009205c: c479ffeb bl       #0x70774  ; osd_delete_item
+  0x00092060: 930000ea b        #0x922b4  ; -> 0x922b4
+  0x00092064: 70301be5 ldr      r3, [fp, #-0x70]
+  0x00092068: 000053e3 cmp      r3, #0
+  0x0009206c: 030000ba blt      #0x92080  ; -> 0x92080
+  0x00092070: 70301be5 ldr      r3, [fp, #-0x70]
+  0x00092074: 120053e3 cmp      r3, #0x12
+  0x00092078: 1230a0a3 movge    r3, #0x12
+  0x0009207c: 000000ea b        #0x92084  ; -> 0x92084
+  0x00092080: 0030a0e3 mov      r3, #0
+  0x00092084: 70300be5 str      r3, [fp, #-0x70]
+  0x00092088: d83204e3 movw     r3, #0x42d8
+  0x0009208c: 223040e3 movt     r3, #0x22
+  0x00092090: 6c104be2 sub      r1, fp, #0x6c
+  0x00092094: 0320a0e1 mov      r2, r3
+  0x00092098: 4c30a0e3 mov      r3, #0x4c
+  0x0009209c: 0100a0e1 mov      r0, r1
+  0x000920a0: 0210a0e1 mov      r1, r2
+  0x000920a4: 0320a0e1 mov      r2, r3
+  0x000920a8: 0f65ffeb bl       #0x6b4ec  ; memcpy
+  0x000920ac: 0400a0e3 mov      r0, #4
+  0x000920b0: 585903eb bl       #0x168618  ; _Z12UI_Get_Value14eUI_VALUE_ITEM
+  0x000920b4: 0030a0e1 mov      r3, r0
+  0x000920b8: 14300be5 str      r3, [fp, #-0x14]
+  0x000920bc: 14301be5 ldr      r3, [fp, #-0x14]
+  0x000920c0: 000053e3 cmp      r3, #0
+  0x000920c4: 030000ba blt      #0x920d8  ; -> 0x920d8
+  0x000920c8: 14301be5 ldr      r3, [fp, #-0x14]
+  0x000920cc: 020053e3 cmp      r3, #2
+  0x000920d0: 0230a0a3 movge    r3, #2
+  0x000920d4: 000000ea b        #0x920dc  ; -> 0x920dc
+  0x000920d8: 0030a0e3 mov      r3, #0
+  0x000920dc: 14300be5 str      r3, [fp, #-0x14]
+  0x000920e0: 20304be2 sub      r3, fp, #0x20
+  0x000920e4: 0020a0e3 mov      r2, #0
+  0x000920e8: 002083e5 str      r2, [r3]
+  0x000920ec: 043083e2 add      r3, r3, #4
+  0x000920f0: 0020a0e3 mov      r2, #0
+  0x000920f4: 002083e5 str      r2, [r3]
+  0x000920f8: 043083e2 add      r3, r3, #4
+  0x000920fc: 0020a0e3 mov      r2, #0
+  0x00092100: 002083e5 str      r2, [r3]
+  0x00092104: 043083e2 add      r3, r3, #4
+  0x00092108: e43902e3 movw     r3, #0x29e4
+  0x0009210c: 223040e3 movt     r3, #0x22
+  0x00092110: 20300be5 str      r3, [fp, #-0x20]
+  0x00092114: 0c3a02e3 movw     r3, #0x2a0c
+  0x00092118: 223040e3 movt     r3, #0x22
+  0x0009211c: 1c300be5 str      r3, [fp, #-0x1c]
+  0x00092120: 2c3a02e3 movw     r3, #0x2a2c
+  0x00092124: 223040e3 movt     r3, #0x22
+  0x00092128: 18300be5 str      r3, [fp, #-0x18]
+  0x0009212c: 14201be5 ldr      r2, [fp, #-0x14]
+  0x00092130: 1330e0e3 mvn      r3, #0x13
+  0x00092134: 0221a0e1 lsl      r2, r2, #2
+  0x00092138: 0c104be2 sub      r1, fp, #0xc
+  0x0009213c: 022081e0 add      r2, r1, r2
+  0x00092140: 033082e0 add      r3, r2, r3
+  0x00092144: 003093e5 ldr      r3, [r3]
+  0x00092148: 0300a0e1 mov      r0, r3
+  0x0009214c: 68f1ffeb bl       #0x8e6f4  ; _Z12SetFileImagePKc
+  0x00092150: 0030a0e1 mov      r3, r0
+  0x00092154: 650200e3 movw     r0, #0x265
+  0x00092158: 0310a0e1 mov      r1, r3
+  0x0009215c: 447effeb bl       #0x71a74  ; osd_replace_image
+  0x00092160: 3f0ea0e3 mov      r0, #0x3f0
+  0x00092164: 2b5903eb bl       #0x168618  ; _Z12UI_Get_Value14eUI_VALUE_ITEM
+  0x00092168: 0030a0e1 mov      r3, r0
+  0x0009216c: 1c0053e3 cmp      r3, #0x1c
+  0x00092170: 0600001a bne      #0x92190  ; -> 0x92190
+  0x00092174: b300a0e3 mov      r0, #0xb3
+  0x00092178: 265903eb bl       #0x168618  ; _Z12UI_Get_Value14eUI_VALUE_ITEM
+  0x0009217c: 0030a0e1 mov      r3, r0
+  0x00092180: 010053e3 cmp      r3, #1
+  0x00092184: 0100001a bne      #0x92190  ; -> 0x92190
+  0x00092188: 0130a0e3 mov      r3, #1
+  0x0009218c: 000000ea b        #0x92194  ; -> 0x92194
+  0x00092190: 0030a0e3 mov      r3, #0
+  0x00092194: 000053e3 cmp      r3, #0
+  0x00092198: 1300000a beq      #0x921ec  ; -> 0x921ec
+  0x0009219c: 543608e3 movw     r3, #0x8654
+  0x000921a0: 333040e3 movt     r3, #0x33
+  0x000921a4: 003093e5 ldr      r3, [r3]
+  0x000921a8: 090053e3 cmp      r3, #9
+  0x000921ac: 0600000a beq      #0x921cc  ; -> 0x921cc
+  0x000921b0: 543608e3 movw     r3, #0x8654
+  0x000921b4: 333040e3 movt     r3, #0x33
+  0x000921b8: 003093e5 ldr      r3, [r3]
+  0x000921bc: 993f83e2 add      r3, r3, #0x264
+  0x000921c0: 023083e2 add      r3, r3, #2
+  0x000921c4: 0300a0e1 mov      r0, r3
+  0x000921c8: 6979ffeb bl       #0x70774  ; osd_delete_item
+  0x000921cc: 540a02e3 movw     r0, #0x2a54
+  0x000921d0: 220040e3 movt     r0, #0x22
+  0x000921d4: 46f1ffeb bl       #0x8e6f4  ; _Z12SetFileImagePKc
+  0x000921d8: 0030a0e1 mov      r3, r0
+  0x000921dc: 6f0200e3 movw     r0, #0x26f
+  0x000921e0: 0310a0e1 mov      r1, r3
+  0x000921e4: 227effeb bl       #0x71a74  ; osd_replace_image
+  0x000921e8: 2b0000ea b        #0x9229c  ; -> 0x9229c
+  0x000921ec: 543608e3 movw     r3, #0x8654
+  0x000921f0: 333040e3 movt     r3, #0x33
+  0x000921f4: 003093e5 ldr      r3, [r3]
+  0x000921f8: 70201be5 ldr      r2, [fp, #-0x70]
+  0x000921fc: 030052e1 cmp      r2, r3
+  0x00092200: 0600000a beq      #0x92220  ; -> 0x92220
+  0x00092204: 543608e3 movw     r3, #0x8654
+  0x00092208: 333040e3 movt     r3, #0x33
+  0x0009220c: 003093e5 ldr      r3, [r3]
+  0x00092210: 993f83e2 add      r3, r3, #0x264
+  0x00092214: 023083e2 add      r3, r3, #2
+  0x00092218: 0300a0e1 mov      r0, r3
+  0x0009221c: 5479ffeb bl       #0x70774  ; osd_delete_item
+  0x00092220: 663200e3 movw     r3, #0x266
+  0x00092224: 10300be5 str      r3, [fp, #-0x10]
+  0x00092228: 050000ea b        #0x92244  ; -> 0x92244
+  0x0009222c: 10301be5 ldr      r3, [fp, #-0x10]
+  0x00092230: 0300a0e1 mov      r0, r3
+  0x00092234: 4e79ffeb bl       #0x70774  ; osd_delete_item
+  0x00092238: 10301be5 ldr      r3, [fp, #-0x10]
+  0x0009223c: 013083e2 add      r3, r3, #1
+  0x00092240: 10300be5 str      r3, [fp, #-0x10]
+  0x00092244: 10201be5 ldr      r2, [fp, #-0x10]
+  0x00092248: 793200e3 movw     r3, #0x279
+  0x0009224c: 030052e1 cmp      r2, r3
+  0x00092250: 0030a0c3 movgt    r3, #0
+  0x00092254: 0130a0d3 movle    r3, #1
+  0x00092258: 7330efe6 uxtb     r3, r3
+  0x0009225c: 000053e3 cmp      r3, #0
+  0x00092260: f1ffff1a bne      #0x9222c  ; -> 0x9222c
+  0x00092264: 70201be5 ldr      r2, [fp, #-0x70]
+  0x00092268: 5f30e0e3 mvn      r3, #0x5f
+  0x0009226c: 0221a0e1 lsl      r2, r2, #2
+  0x00092270: 0c104be2 sub      r1, fp, #0xc
+  0x00092274: 022081e0 add      r2, r1, r2
+  0x00092278: 033082e0 add      r3, r2, r3
+  0x0009227c: 004093e5 ldr      r4, [r3]
+  0x00092280: 540a02e3 movw     r0, #0x2a54
+  0x00092284: 220040e3 movt     r0, #0x22
+  0x00092288: 19f1ffeb bl       #0x8e6f4  ; _Z12SetFileImagePKc
+  0x0009228c: 0030a0e1 mov      r3, r0
+  0x00092290: 0400a0e1 mov      r0, r4
+  0x00092294: 0310a0e1 mov      r1, r3
+  0x00092298: f57dffeb bl       #0x71a74  ; osd_replace_image
+  0x0009229c: 543608e3 movw     r3, #0x8654
+  0x000922a0: 333040e3 movt     r3, #0x33
+  0x000922a4: 70201be5 ldr      r2, [fp, #-0x70]
+  0x000922a8: 002083e5 str      r2, [r3]
+  0x000922ac: 000000ea b        #0x922b4  ; -> 0x922b4
+  0x000922b0: 0000a0e1 mov      r0, r0
+  0x000922b4: 08d04be2 sub      sp, fp, #8
+  0x000922b8: 1088bde8 pop      {r4, fp, pc}

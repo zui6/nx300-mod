@@ -1,0 +1,151 @@
+#!/bin/sh
+# NX300 panel LUT backend.
+#
+# Two independent chains share one selection file:
+#   * liveview  -> sf-loader hot-apply  (libcapture-fw-slpcam-nx300.so, ABI7 S2)
+#   * stills    -> lut.arm apply        (libiq-fw-slpcam.so, ipcs_3d_lut GOT)
+# Both read /var/run/nx300m-lut-selection, so a look change only needs a new
+# generation. The still hook is a one-shot per camera process: re-injecting it
+# on every menu move costs a 0.5 s all-thread stop window and was what pushed
+# the watchdog into reboots.
+set -u
+PATH=/bin:/usr/bin:/sbin:/usr/sbin
+export PATH
+
+# Keep a private log: the panel owns our stdout/stderr and may exit first.
+LOG=/tmp/nx300-lut-engine.log
+exec >>"$LOG" 2>&1
+printf '\n=== %s op=%s ===\n' "$(date 2>/dev/null)" "$*"
+
+ROOT=${NX300M_MOD_ROOT:-/mnt/mmc/nx300m-mod}
+SF=/mnt/mmc/nx-t-session/sf-loader.arm
+BLOB=/mnt/mmc/nx-t-session/sf-ram.bin
+LUTLOAD=/mnt/mmc/nx-t/lut.arm
+LUTBLOB=/mnt/mmc/nx-t/blob.bin
+PHOTO_STAMP=/var/run/nx300m-photo-hook.stamp
+SEL=/var/run/nx300m-lut-selection
+GEN=/var/run/nx300m-lut-generation
+RAMTAB=/var/run/nx300m-lut-preview-table.d4lut
+PID=$(pidof di-camera-app-nx300 2>/dev/null)
+OP=${1:-status}
+
+next_gen() {
+    g=1
+    if [ -r "$GEN" ]; then
+        read -r g < "$GEN" 2>/dev/null || g=1
+    fi
+    case $g in ''|*[!0-9]*) g=1 ;; esac
+    g=$((g + 1))
+    printf '%s\n' "$g" > "$GEN" 2>/dev/null || :
+    printf '%s' "$g"
+}
+
+# pid alone is not enough: di-camera-app-nx300 keeps landing on the same pid
+# across boots on this firmware. The start time from /proc/PID/stat (field 22)
+# is monotonic per boot, so pid+start identifies exactly one process instance.
+proc_start() {
+    s=$(awk '{print $22}' /proc/"$1"/stat 2>/dev/null)
+    printf '%s' "$s"
+}
+
+ensure_photo_hook() {
+    [ -n "$PID" ] || { printf 'PHOTO_HOOK skip=no-camera\n'; return 0; }
+    [ -r "$LUTLOAD" ] || { printf 'PHOTO_HOOK skip=no-loader\n'; return 0; }
+    [ -r "$LUTBLOB" ] || { printf 'PHOTO_HOOK skip=no-blob\n'; return 0; }
+    st=$(proc_start "$PID")
+    [ -n "$st" ] || { printf 'PHOTO_HOOK skip=no-starttime\n'; return 0; }
+    want="$PID $st"
+    if [ -r "$PHOTO_STAMP" ]; then
+        got=$(cat "$PHOTO_STAMP" 2>/dev/null)
+        if [ "$got" = "$want" ]; then
+            printf 'PHOTO_HOOK skip=current pid=%s\n' "$PID"
+            return 0
+        fi
+    fi
+    printf 'PHOTO_HOOK install pid=%s start=%s\n' "$PID" "$st"
+    if "$LUTLOAD" apply --pid "$PID" --blob "$LUTBLOB" --root "$ROOT"; then
+        printf '%s\n' "$want" > "$PHOTO_STAMP" 2>/dev/null || :
+        printf 'PHOTO_HOOK installed\n'
+    else
+        printf 'PHOTO_HOOK failed rc=%s (liveview LUT unaffected)\n' "$?"
+    fi
+    return 0
+}
+
+apply_table() {
+    look=$1
+    strength=$2
+    table=$3
+    [ -n "$PID" ] || { echo "NX300 LUT: camera not running" >&2; return 3; }
+    [ -n "$look" ] && [ -r "$table" ] || { echo "NX300 LUT: table unavailable" >&2; return 5; }
+    "$SF" hot-apply --pid "$PID" --blob "$BLOB" --table "$table" \
+        --look "$look" --strength "$strength" --session 1 || return $?
+    g=$(next_gen)
+    printf '%s %s %s\n' "$g" "$table" "$strength" > "$SEL" 2>/dev/null || :
+    # Same acknowledged RAM marker smartfilter-preview.sh writes. 8781's
+    # POST /api/v1/looks/select runs nx_lut_stage_with_strength() ->
+    # nx_lut_sync_preview_ex(), which invokes the staged
+    # smartfilter-preview.sh "sync" (S2 hot-apply of the new selection) only
+    # when this file reads "smartfilter". Without it remote select updates
+    # stills (RAM blob reads SEL) but liveview S2 keeps the old table.
+    printf 'smartfilter\n' > /var/run/nx300m-preview-backend 2>/dev/null || :
+    printf 'STAGED generation=%s strength=%s path=%s\n' "$g" "$strength" "$table"
+    ensure_photo_hook
+    return 0
+}
+
+case "$OP" in
+    apply)
+        look=${2:-}
+        strength=${3:-100}
+        apply_table "$look" "$strength" "$ROOT/looks/$look/table.d4lut"
+        ;;
+    preview-hot)
+        look=${2:-}
+        strength=${3:-100}
+        if [ -r "$RAMTAB" ]; then
+            apply_table "$look" 100 "$RAMTAB"
+        else
+            apply_table "$look" "$strength" "$ROOT/looks/$look/table.d4lut"
+        fi
+        ;;
+    photo-hook)
+        ensure_photo_hook
+        ;;
+    photo-status)
+        if [ -n "$PID" ]; then
+            st=$(proc_start "$PID")
+            printf 'PHOTO_STAMP want=%s got=%s\n' "$PID $st" "$(cat "$PHOTO_STAMP" 2>/dev/null)"
+            [ -r "$LUTLOAD" ] && "$LUTLOAD" status --pid "$PID" 2>&1 | tail -1
+        else
+            printf 'PHOTO_STAMP camera=down\n'
+        fi
+        ;;
+    disable|off|stock)
+        [ -n "$PID" ] || exit 3
+        "$SF" restore --pid "$PID" --blob "$BLOB" || exit $?
+        rm -f "$SEL" "$RAMTAB" /var/run/nx300m-preview-backend
+        printf 'STOCK_SELECTED\n'
+        ;;
+    status)
+        if [ -r "$SEL" ]; then printf 'STAGED\n'; else printf 'STOCK_SELECTED\n'; fi
+        ;;
+    choice-status)
+        if [ -r "$SEL" ]; then
+            read -r g p s < "$SEL" || g=0
+            printf 'CHOICE valid=1 recorded=1 off=0 generation=%s strength=%s table=%s\n' "$g" "$s" "$p"
+        else
+            printf 'CHOICE valid=1 recorded=1 off=1 generation=0 strength=100 table=(none)\n'
+        fi
+        ;;
+    persist-status)
+        printf 'PERSISTED\n'
+        ;;
+    begin|activate|sync-preview|ready|liveview-ready)
+        exit 0
+        ;;
+    *)
+        exit 2
+        ;;
+esac
+exit 0

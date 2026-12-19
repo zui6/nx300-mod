@@ -1,0 +1,138 @@
+
+== UI_Change_Menu_Value @ 0x0015ae98 (len 544) ==
+  0x0015ae98: 00482de9 push     {fp, lr}
+  0x0015ae9c: 04b08de2 add      fp, sp, #4
+  0x0015aea0: 10d04de2 sub      sp, sp, #0x10
+  0x0015aea4: 08000be5 str      r0, [fp, #-8]
+  0x0015aea8: 0c100be5 str      r1, [fp, #-0xc]
+  0x0015aeac: 0230a0e1 mov      r3, r2
+  0x0015aeb0: 0d304be5 strb     r3, [fp, #-0xd]
+  0x0015aeb4: 0d305be5 ldrb     r3, [fp, #-0xd]
+  0x0015aeb8: 000053e3 cmp      r3, #0
+  0x0015aebc: 0400000a beq      #0x15aed4  ; -> 0x15aed4
+  0x0015aec0: 08001be5 ldr      r0, [fp, #-8]
+  0x0015aec4: 0c101be5 ldr      r1, [fp, #-0xc]
+  0x0015aec8: 223600eb bl       #0x168758  ; _Z12UI_Set_Value14eUI_VALUE_ITEMi
+  0x0015aecc: 08001be5 ldr      r0, [fp, #-8]
+  0x0015aed0: 404b00eb bl       #0x16dbd8  ; _Z47UI_Set_Exceptional_Value_And_Dim_On_Item_Changem
+  0x0015aed4: 08001be5 ldr      r0, [fp, #-8]
+  0x0015aed8: ce3500eb bl       #0x168618  ; _Z12UI_Get_Value14eUI_VALUE_ITEM
+  0x0015aedc: 0030a0e1 mov      r3, r0
+  0x0015aee0: 08001be5 ldr      r0, [fp, #-8]
+  0x0015aee4: 0310a0e1 mov      r1, r3
+  0x0015aee8: 406401eb bl       #0x1b3ff0  ; _Z17UI_Set_Attributes14eUI_VALUE_ITEMi
+  0x0015aeec: 0000a0e3 mov      r0, #0
+  0x0015aef0: 459f01eb bl       #0x1c2c0c  ; _Z19UI_Calculate_Remain15eUI_REMAIN_TYPE
+  0x0015aef4: 04d04be2 sub      sp, fp, #4
+  0x0015aef8: 0088bde8 pop      {fp, pc}
+  0x0015aefc: 00482de9 push     {fp, lr}
+  0x0015af00: 04b08de2 add      fp, sp, #4
+  0x0015af04: 08d04de2 sub      sp, sp, #8
+  0x0015af08: 403a08e3 movw     r3, #0x8a40
+  0x0015af0c: 253040e3 movt     r3, #0x25
+  0x0015af10: 00308de5 str      r3, [sp]
+  0x0015af14: c00908e3 movw     r0, #0x89c0
+  0x0015af18: 250040e3 movt     r0, #0x25
+  0x0015af1c: b81a08e3 movw     r1, #0x8ab8
+  0x0015af20: 251040e3 movt     r1, #0x25
+  0x0015af24: 8d2700e3 movw     r2, #0x78d
+  0x0015af28: 0330a0e3 mov      r3, #3
+  0x0015af2c: 6e47fceb bl       #0x6ccec  ; slpcam_print_log
+  0x0015af30: 2700a0e3 mov      r0, #0x27
+  0x0015af34: 0010a0e3 mov      r1, #0
+  0x0015af38: af8402eb bl       #0x1fc1fc  ; _Z12UI_Set_State14eUI_STATE_ITEMi
+  0x0015af3c: 0e00a0e3 mov      r0, #0xe
+  0x0015af40: 27f4ffeb bl       #0x157fe4  ; _Z28UI_Get_DB_Value_Capture_Menu15eDB_SYSTEM_MENU
+  0x0015af44: 0030a0e1 mov      r3, r0
+  0x0015af48: 1800a0e3 mov      r0, #0x18
+  0x0015af4c: 0310a0e1 mov      r1, r3
+  0x0015af50: 003600eb bl       #0x168758  ; _Z12UI_Set_Value14eUI_VALUE_ITEMi
+  0x0015af54: 1800a0e3 mov      r0, #0x18
+  0x0015af58: 274c00eb bl       #0x16dffc  ; _Z42UI_Set_Exceptional_Value_And_Dim_On_Cancelm
+  0x0015af5c: 1800a0e3 mov      r0, #0x18
+  0x0015af60: 1c4b00eb bl       #0x16dbd8  ; _Z47UI_Set_Exceptional_Value_And_Dim_On_Item_Changem
+  0x0015af64: 0000a0e3 mov      r0, #0
+  0x0015af68: 279f01eb bl       #0x1c2c0c  ; _Z19UI_Calculate_Remain15eUI_REMAIN_TYPE
+  0x0015af6c: 1800a0e3 mov      r0, #0x18
+  0x0015af70: a83500eb bl       #0x168618  ; _Z12UI_Get_Value14eUI_VALUE_ITEM
+  0x0015af74: 0030a0e1 mov      r3, r0
+  0x0015af78: 1800a0e3 mov      r0, #0x18
+  0x0015af7c: 0310a0e1 mov      r1, r3
+  0x0015af80: 1a6401eb bl       #0x1b3ff0  ; _Z17UI_Set_Attributes14eUI_VALUE_ITEMi
+  0x0015af84: 04d04be2 sub      sp, fp, #4
+  0x0015af88: 0088bde8 pop      {fp, pc}
+  0x0015af8c: 00482de9 push     {fp, lr}
+  0x0015af90: 04b08de2 add      fp, sp, #4
+  0x0015af94: 08d04de2 sub      sp, sp, #8
+  0x0015af98: 0200a0e3 mov      r0, #2
+  0x0015af9c: 9d3500eb bl       #0x168618  ; _Z12UI_Get_Value14eUI_VALUE_ITEM
+  0x0015afa0: 0030a0e1 mov      r3, r0
+  0x0015afa4: 08300be5 str      r3, [fp, #-8]
+  0x0015afa8: 2d0100eb bl       #0x15b464
+  0x0015afac: 0030a0e1 mov      r3, r0
+  0x0015afb0: 000053e3 cmp      r3, #0
+  0x0015afb4: 0d00000a beq      #0x15aff0  ; -> 0x15aff0
+  0x0015afb8: 08301be5 ldr      r3, [fp, #-8]
+  0x0015afbc: 000053e3 cmp      r3, #0
+  0x0015afc0: 0300001a bne      #0x15afd4  ; -> 0x15afd4
+  0x0015afc4: 0200a0e3 mov      r0, #2
+  0x0015afc8: 0110a0e3 mov      r1, #1
+  0x0015afcc: e13500eb bl       #0x168758  ; _Z12UI_Set_Value14eUI_VALUE_ITEMi
+  0x0015afd0: 050000ea b        #0x15afec  ; -> 0x15afec
+  0x0015afd4: 08301be5 ldr      r3, [fp, #-8]
+  0x0015afd8: 010053e3 cmp      r3, #1
+  0x0015afdc: 0200001a bne      #0x15afec  ; -> 0x15afec
+  0x0015afe0: 0200a0e3 mov      r0, #2
+  0x0015afe4: 0010a0e3 mov      r1, #0
+  0x0015afe8: da3500eb bl       #0x168758  ; _Z12UI_Set_Value14eUI_VALUE_ITEMi
+  0x0015afec: 118d01eb bl       #0x1be438  ; _Z17UI_Handle_Ae_Lockv
+  0x0015aff0: 04d04be2 sub      sp, fp, #4
+  0x0015aff4: 0088bde8 pop      {fp, pc}
+  0x0015aff8: 00482de9 push     {fp, lr}
+  0x0015affc: 04b08de2 add      fp, sp, #4
+  0x0015b000: e03300eb bl       #0x167f88  ; _Z23UI_Excute_Apex_ResetEVCv
+  0x0015b004: 0300a0e3 mov      r0, #3
+  0x0015b008: 823500eb bl       #0x168618  ; _Z12UI_Get_Value14eUI_VALUE_ITEM
+  0x0015b00c: 0030a0e1 mov      r3, r0
+  0x0015b010: 0300a0e3 mov      r0, #3
+  0x0015b014: 0310a0e1 mov      r1, r3
+  0x0015b018: f46301eb bl       #0x1b3ff0  ; _Z17UI_Set_Attributes14eUI_VALUE_ITEMi
+  0x0015b01c: 0088bde8 pop      {fp, pc}
+  0x0015b020: 00482de9 push     {fp, lr}
+  0x0015b024: 04b08de2 add      fp, sp, #4
+  0x0015b028: 10d04de2 sub      sp, sp, #0x10
+  0x0015b02c: 10000be5 str      r0, [fp, #-0x10]
+  0x0015b030: 0030a0e3 mov      r3, #0
+  0x0015b034: 06304be5 strb     r3, [fp, #-6]
+  0x0015b038: 0130a0e3 mov      r3, #1
+  0x0015b03c: 05304be5 strb     r3, [fp, #-5]
+  0x0015b040: 3f0ea0e3 mov      r0, #0x3f0
+  0x0015b044: 733500eb bl       #0x168618  ; _Z12UI_Get_Value14eUI_VALUE_ITEM
+  0x0015b048: 0030a0e1 mov      r3, r0
+  0x0015b04c: 060053e3 cmp      r3, #6
+  0x0015b050: 0700008a bhi      #0x15b074  ; -> 0x15b074
+  0x0015b054: 0120a0e3 mov      r2, #1
+  0x0015b058: 1233a0e1 lsl      r3, r2, r3
+  0x0015b05c: 623003e2 and      r3, r3, #0x62
+  0x0015b060: 000053e3 cmp      r3, #0
+  0x0015b064: 0400000a beq      #0x15b07c  ; -> 0x15b07c
+  0x0015b068: 0030a0e3 mov      r3, #0
+  0x0015b06c: 05304be5 strb     r3, [fp, #-5]
+  0x0015b070: 020000ea b        #0x15b080  ; -> 0x15b080
+  0x0015b074: 0000a0e1 mov      r0, r0
+  0x0015b078: 000000ea b        #0x15b080  ; -> 0x15b080
+  0x0015b07c: 0000a0e1 mov      r0, r0
+  0x0015b080: 05305be5 ldrb     r3, [fp, #-5]
+  0x0015b084: 000053e3 cmp      r3, #0
+  0x0015b088: 1700000a beq      #0x15b0ec  ; -> 0x15b0ec
+  0x0015b08c: 10301be5 ldr      r3, [fp, #-0x10]
+  0x0015b090: 000053e3 cmp      r3, #0
+  0x0015b094: 0100001a bne      #0x15b0a0  ; -> 0x15b0a0
+  0x0015b098: 0130a0e3 mov      r3, #1
+  0x0015b09c: 000000ea b        #0x15b0a4  ; -> 0x15b0a4
+  0x0015b0a0: 0030e0e3 mvn      r3, #0
+  0x0015b0a4: 0300a0e1 mov      r0, r3
+  0x0015b0a8: ac3200eb bl       #0x167b60  ; _Z24UI_Excute_Apex_ChangeEVCi
+  0x0015b0ac: 0030a0e1 mov      r3, r0
+  0x0015b0b0: 06304be5 strb     r3, [fp, #-6]
+  0x0015b0b4: 06305be5 ldrb     r3, [fp, #-6]

@@ -1,0 +1,256 @@
+
+== UI_Set_Attributes @ 0x001b3ff0 (len 1016) ==
+  0x001b3ff0: 00482de9 push     {fp, lr}
+  0x001b3ff4: 04b08de2 add      fp, sp, #4
+  0x001b3ff8: 08d04de2 sub      sp, sp, #8
+  0x001b3ffc: 08000be5 str      r0, [fp, #-8]
+  0x001b4000: 0c100be5 str      r1, [fp, #-0xc]
+  0x001b4004: 08301be5 ldr      r3, [fp, #-8]
+  0x001b4008: 163043e2 sub      r3, r3, #0x16
+  0x001b400c: ab0053e3 cmp      r3, #0xab
+  0x001b4010: 03f19f97 ldrls    pc, [pc, r3, lsl #2]
+  0x001b4014: ed0000ea b        #0x1b43d0  ; -> 0x1b43d0
+  0x001b4018: d4421b00 ldrsbeq  r4, [fp], -r4
+  0x001b401c: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4020: e0421b00 andseq   r4, fp, r0, ror #5
+  0x001b4024: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4028: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b402c: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4030: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4034: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4038: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b403c: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4040: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4044: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4048: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b404c: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4050: e0421b00 andseq   r4, fp, r0, ror #5
+  0x001b4054: e0421b00 andseq   r4, fp, r0, ror #5
+  0x001b4058: e0421b00 andseq   r4, fp, r0, ror #5
+  0x001b405c: e0421b00 andseq   r4, fp, r0, ror #5
+  0x001b4060: e0421b00 andseq   r4, fp, r0, ror #5
+  0x001b4064: e0421b00 andseq   r4, fp, r0, ror #5
+  0x001b4068: ec421b00 andseq   r4, fp, ip, ror #5
+  0x001b406c: ec421b00 andseq   r4, fp, ip, ror #5
+  0x001b4070: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4074: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4078: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b407c: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4080: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4084: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4088: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b408c: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4090: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4094: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4098: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b409c: e0421b00 andseq   r4, fp, r0, ror #5
+  0x001b40a0: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b40a4: e0421b00 andseq   r4, fp, r0, ror #5
+  0x001b40a8: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b40ac: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b40b0: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b40b4: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b40b8: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b40bc: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b40c0: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b40c4: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b40c8: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b40cc: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b40d0: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b40d4: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b40d8: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b40dc: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b40e0: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b40e4: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b40e8: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b40ec: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b40f0: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b40f4: ec421b00 andseq   r4, fp, ip, ror #5
+  0x001b40f8: e0421b00 andseq   r4, fp, r0, ror #5
+  0x001b40fc: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4100: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4104: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4108: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b410c: ec421b00 andseq   r4, fp, ip, ror #5
+  0x001b4110: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4114: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4118: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b411c: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4120: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4124: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4128: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b412c: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4130: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4134: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4138: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b413c: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4140: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4144: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4148: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b414c: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4150: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4154: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4158: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b415c: ac431b00 andseq   r4, fp, ip, lsr #7
+  0x001b4160: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4164: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4168: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b416c: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4170: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4174: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4178: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b417c: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4180: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4184: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4188: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b418c: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4190: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4194: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4198: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b419c: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b41a0: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b41a4: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b41a8: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b41ac: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b41b0: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b41b4: c8421b00 andseq   r4, fp, r8, asr #5
+  0x001b41b8: ec421b00 andseq   r4, fp, ip, ror #5
+  0x001b41bc: ec421b00 andseq   r4, fp, ip, ror #5
+  0x001b41c0: ec421b00 andseq   r4, fp, ip, ror #5
+  0x001b41c4: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b41c8: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b41cc: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b41d0: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b41d4: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b41d8: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b41dc: ec421b00 andseq   r4, fp, ip, ror #5
+  0x001b41e0: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b41e4: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b41e8: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b41ec: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b41f0: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b41f4: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b41f8: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b41fc: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4200: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4204: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4208: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b420c: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4210: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4214: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4218: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b421c: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4220: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4224: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4228: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b422c: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4230: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4234: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4238: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b423c: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4240: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4244: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4248: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b424c: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4250: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4254: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4258: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b425c: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4260: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4264: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4268: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b426c: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4270: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4274: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4278: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b427c: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4280: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4284: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4288: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b428c: ec421b00 andseq   r4, fp, ip, ror #5
+  0x001b4290: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4294: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b4298: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b429c: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b42a0: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b42a4: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b42a8: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b42ac: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b42b0: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b42b4: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b42b8: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b42bc: d0431b00 ldrsbeq  r4, [fp], -r0
+  0x001b42c0: 08431b00 andseq   r4, fp, r8, lsl #6
+  0x001b42c4: f8421b00 ldrsheq  r4, [fp], -r8
+  0x001b42c8: 0c001be5 ldr      r0, [fp, #-0xc]
+  0x001b42cc: fc1300eb bl       #0x1b92c4
+  0x001b42d0: 420000ea b        #0x1b43e0  ; -> 0x1b43e0
+  0x001b42d4: 0000a0e3 mov      r0, #0
+  0x001b42d8: e2fdffeb bl       #0x1b3a68  ; _Z21UI_Set_All_Attributes13eUI_ALL_ATTRI
+  0x001b42dc: 3f0000ea b        #0x1b43e0  ; -> 0x1b43e0
+  0x001b42e0: 0200a0e3 mov      r0, #2
+  0x001b42e4: dffdffeb bl       #0x1b3a68  ; _Z21UI_Set_All_Attributes13eUI_ALL_ATTRI
+  0x001b42e8: 3c0000ea b        #0x1b43e0  ; -> 0x1b43e0
+  0x001b42ec: 0300a0e3 mov      r0, #3
+  0x001b42f0: dcfdffeb bl       #0x1b3a68  ; _Z21UI_Set_All_Attributes13eUI_ALL_ATTRI
+  0x001b42f4: 390000ea b        #0x1b43e0  ; -> 0x1b43e0
+  0x001b42f8: 0c301be5 ldr      r3, [fp, #-0xc]
+  0x001b42fc: 0300a0e1 mov      r0, r3
+  0x001b4300: 380f00eb bl       #0x1b7fe8
+  0x001b4304: 350000ea b        #0x1b43e0  ; -> 0x1b43e0
+  0x001b4308: 0c301be5 ldr      r3, [fp, #-0xc]
+  0x001b430c: 010053e3 cmp      r3, #1
+  0x001b4310: 1f00001a bne      #0x1b4394  ; -> 0x1b4394
+  0x001b4314: 5000a0e3 mov      r0, #0x50
+  0x001b4318: bed0feeb bl       #0x168618  ; _Z12UI_Get_Value14eUI_VALUE_ITEM
+  0x001b431c: 0030a0e1 mov      r3, r0
+  0x001b4320: 0300a0e1 mov      r0, r3
+  0x001b4324: da0f00eb bl       #0x1b8294  ; _Z22UI_Set_Attr_Movie_Size18eUI_CAP_MOVIE_SIZE
+  0x001b4328: 5700a0e3 mov      r0, #0x57
+  0x001b432c: b9d0feeb bl       #0x168618  ; _Z12UI_Get_Value14eUI_VALUE_ITEM
+  0x001b4330: 0030a0e1 mov      r3, r0
+  0x001b4334: 000053e3 cmp      r3, #0
+  0x001b4338: 0030a013 movne    r3, #0
+  0x001b433c: 0130a003 moveq    r3, #1
+  0x001b4340: 7330efe6 uxtb     r3, r3
+  0x001b4344: 000053e3 cmp      r3, #0
+  0x001b4348: 0600000a beq      #0x1b4368  ; -> 0x1b4368
+  0x001b434c: 1b00a0e3 mov      r0, #0x1b
+  0x001b4350: b0d0feeb bl       #0x168618  ; _Z12UI_Get_Value14eUI_VALUE_ITEM
+  0x001b4354: 0030a0e1 mov      r3, r0
+  0x001b4358: 1b00a0e3 mov      r0, #0x1b
+  0x001b435c: 0310a0e1 mov      r1, r3
+  0x001b4360: 200000eb bl       #0x1b43e8
+  0x001b4364: 050000ea b        #0x1b4380  ; -> 0x1b4380
+  0x001b4368: 1a00a0e3 mov      r0, #0x1a
+  0x001b436c: a9d0feeb bl       #0x168618  ; _Z12UI_Get_Value14eUI_VALUE_ITEM
+  0x001b4370: 0030a0e1 mov      r3, r0
+  0x001b4374: 1a00a0e3 mov      r0, #0x1a
+  0x001b4378: 0310a0e1 mov      r1, r3
+  0x001b437c: 190000eb bl       #0x1b43e8
+  0x001b4380: 0100a0e3 mov      r0, #1
+  0x001b4384: 1a10a0e3 mov      r1, #0x1a
+  0x001b4388: 011040e3 movt     r1, #1
+  0x001b438c: ee1300eb bl       #0x1b934c
+  0x001b4390: 120000ea b        #0x1b43e0  ; -> 0x1b43e0
+  0x001b4394: 3f0ea0e3 mov      r0, #0x3f0
+  0x001b4398: 9ed0feeb bl       #0x168618  ; _Z12UI_Get_Value14eUI_VALUE_ITEM
+  0x001b439c: 0030a0e1 mov      r3, r0
+  0x001b43a0: 0300a0e1 mov      r0, r3
+  0x001b43a4: be0400eb bl       #0x1b56a4
+  0x001b43a8: 0c0000ea b        #0x1b43e0  ; -> 0x1b43e0
+  0x001b43ac: 0c301be5 ldr      r3, [fp, #-0xc]
+  0x001b43b0: 0300a0e1 mov      r0, r3
+  0x001b43b4: 120e00eb bl       #0x1b7c04
+  0x001b43b8: 1700a0e3 mov      r0, #0x17
+  0x001b43bc: 95d0feeb bl       #0x168618  ; _Z12UI_Get_Value14eUI_VALUE_ITEM
+  0x001b43c0: 0030a0e1 mov      r3, r0
+  0x001b43c4: 0300a0e1 mov      r0, r3
+  0x001b43c8: 540600eb bl       #0x1b5d20
+  0x001b43cc: 030000ea b        #0x1b43e0  ; -> 0x1b43e0
+  0x001b43d0: 08001be5 ldr      r0, [fp, #-8]
+  0x001b43d4: 0c101be5 ldr      r1, [fp, #-0xc]
+  0x001b43d8: 020000eb bl       #0x1b43e8
+  0x001b43dc: 0000a0e1 mov      r0, r0
+  0x001b43e0: 04d04be2 sub      sp, fp, #4
+  0x001b43e4: 0088bde8 pop      {fp, pc}

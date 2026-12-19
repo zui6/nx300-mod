@@ -1,0 +1,137 @@
+--- a/remote/daemon/api_server.c
++++ b/remote/daemon/api_server.c
+@@ -7,6 +7,7 @@
+ #include "liveview.h"
+ #include "screen_jpeg.h"
+ #include "params.h"
++#include "prefman_ctl.h"
+ #include "fields.h"
+ #include "names.h"
+ #include "mongoose.h"
+@@ -852,6 +853,7 @@
+         }
+         print_log("command = %s", command);
+         input_inject(command);
++        prefman_ctl_note_input(command);
+         /* 按键之后相机 UI 会变，标记一下，下一帧取景会重新抓 UI 层 */
+         ui_overlay_invalidate();
+ 
+@@ -926,6 +928,97 @@
+     return uri->len > prefix->len && memcmp(uri->p, prefix->p, prefix->len) == 0;
+ }
+ 
++static void send_prefman_json(struct mg_connection *nc, int code, const char *reason,
++                              const char *body)
++{
++    int len = (int) strlen(body);
++    mg_printf(nc, "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\n"
++                  "Cache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\n"
++                  "Content-Length: %d\r\n\r\n%s", code, reason, len, body);
++}
++
++/* prefman 路线（主路线；详见 out/m-mode-prefman-design.md）：
++ *   GET  /api/v1/params/pref  只读：prefman 5 字段 + 生效值 + 一致性
++ *   POST /api/v1/params/set?field=iso|av16|tv16&value=<int>&confirm=1&reload=auto|bounce|none
++ * 旧 process_vm_writev 草稿（api_server.c.patch）已弃用，勿同时应用。 */
++static void handle_params_api(struct mg_connection *nc, struct http_message *hm,
++                              struct mg_str *func)
++{
++    if (mg_vcmp(func, "pref") == 0) {
++        static char js[2048];
++        if (prefman_ctl_status_json(js, sizeof(js)) != 0) {
++            send_prefman_json(nc, 503, "Service Unavailable",
++                              "{\"ok\":false,\"error\":\"pref status unavailable\"}");
++        } else {
++            send_prefman_json(nc, 200, "OK", js);
++        }
++        return;
++    }
++    if (mg_vcmp(func, "set") == 0) {
++        char field[16], valbuf[24], reload[16], js[768];
++        int i, confirm;
++        long lv;
++        char *end = NULL;
++        struct prefman_result r;
++        const char *err;
++
++        if (mg_vcmp(&hm->method, "POST") != 0) {
++            mg_printf(nc, "HTTP/1.1 405 Method Not Allowed\r\nAllow: POST\r\n"
++                          "Access-Control-Allow-Origin: *\r\nContent-Length: 0\r\n\r\n");
++            return;
++        }
++        memset(field, 0, sizeof(field));
++        memset(valbuf, 0, sizeof(valbuf));
++        memset(reload, 0, sizeof(reload));
++        if (mg_get_http_var(&hm->query_string, "field", field, sizeof(field)) <= 0 ||
++            mg_get_http_var(&hm->query_string, "value", valbuf, sizeof(valbuf)) <= 0) {
++            send_prefman_json(nc, 400, "Bad Request",
++                              "{\"ok\":false,\"error\":\"field and value are required\"}");
++            return;
++        }
++        for (i = 0; field[i] != '\0'; i++) {
++            char c = field[i];
++            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) {
++                send_prefman_json(nc, 400, "Bad Request",
++                                  "{\"ok\":false,\"error\":\"invalid field name\"}");
++                return;
++            }
++        }
++        errno = 0;
++        lv = strtol(valbuf, &end, 10);
++        if (end == valbuf || *end != '\0' || errno != 0 || lv < -1000000L || lv > 1000000L) {
++            send_prefman_json(nc, 400, "Bad Request",
++                              "{\"ok\":false,\"error\":\"value must be a decimal integer\"}");
++            return;
++        }
++        if (mg_get_http_var(&hm->query_string, "reload", reload, sizeof(reload)) <= 0) {
++            snprintf(reload, sizeof(reload), "auto");
++        }
++        confirm = query_int(hm, "confirm", 0);
++        memset(&r, 0, sizeof(r));
++        prefman_ctl_set(field, (int) lv, confirm, reload, &r);
++        err = r.error ? r.error : "";
++        snprintf(js, sizeof(js),
++                 "{\"ok\":%s,\"route\":\"prefman\",\"field\":\"%s\","
++                 "\"requested\":%d,\"raw_requested\":%d,"
++                 "\"before\":%d,\"raw_before\":%d,\"after\":%d,\"pref_after\":%d,"
++                 "\"verified\":%s,\"reloaded\":%s,\"rollback_needed\":%s,"
++                 "\"rolled_back\":%s,\"mode\":%d,\"error\":\"%s\"}",
++                 r.ok ? "true" : "false", r.field ? r.field : "",
++                 r.requested, r.raw_requested, r.before, r.raw_before,
++                 r.after, r.pref_after,
++                 r.verified ? "true" : "false",
++                 r.reloaded ? "true" : "false",
++                 r.rollback_needed ? "true" : "false",
++                 r.rolled_back ? "true" : "false",
++                 r.mode, err);
++        send_prefman_json(nc, r.status ? r.status : 500,
++                          r.status == 200 ? "OK" : "Error", js);
++        return;
++    }
++    mg_printf(nc, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
++}
++
+ static void ev_handler(struct mg_connection *nc, int ev, void *p)
+ {
+     static const struct mg_str api_prefix = MG_MK_STR("/api/v1/");
+@@ -933,6 +1026,7 @@
+     static const struct mg_str liveview_prefix = MG_MK_STR("liveview/");
+     static const struct mg_str param_prefix = MG_MK_STR("/api/v1/param");
+ static const struct mg_str params_prefix = MG_MK_STR("/api/v1/params");
++static const struct mg_str params_api_prefix = MG_MK_STR("params/");
+ static const struct mg_str fields_prefix = MG_MK_STR("/api/v1/fields");
+     static const struct mg_str osd_prefix = MG_MK_STR("osd/");
+     static const struct mg_str input_prefix = MG_MK_STR("input/");
+@@ -1062,7 +1156,11 @@
+             if (has_prefix(&hm->uri, &api_prefix)) {
+                 uri.p = hm->uri.p + api_prefix.len;
+                 uri.len = hm->uri.len - api_prefix.len;
+-                if (has_prefix(&uri, &camera_prefix)) {
++                if (has_prefix(&uri, &params_api_prefix)) {
++                    func.p = uri.p + params_api_prefix.len;
++                    func.len = uri.len - params_api_prefix.len;
++                    handle_params_api(nc, hm, &func);
++                } else if (has_prefix(&uri, &camera_prefix)) {
+                     func.p = uri.p + camera_prefix.len;
+                     func.len = uri.len - camera_prefix.len;
+                     handle_camera_api(nc, hm, &func);

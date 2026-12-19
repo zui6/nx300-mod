@@ -1,0 +1,82 @@
+#!/bin/sh
+# NX300 port of the NX300M SmartFilter preview adapter.
+# The Metol engine invokes this with sync-ram/sync/enable-s2/stop/restore/status.
+# It only drives the already-verified NX300 ABI7 session loader.
+set -u
+PATH=/bin:/usr/bin:/sbin:/usr/sbin
+export PATH
+
+SF=/mnt/mmc/nx-t-session/sf-loader.arm
+BLOB=/mnt/mmc/nx-t-session/sf-ram.bin
+IDENT=/mnt/mmc/nx-t-session/sf-identity.bin
+MARKER=/var/run/nx300m-preview-backend
+TABLE=/var/run/nx300m-lut-preview-table.d4lut
+LOOK=/var/run/nx300m-lut-preview-look
+SEL=/var/run/nx300m-lut-selection
+OP=${1:-status}
+
+PID=$(pidof di-camera-app-nx300 2>/dev/null)
+[ -n "$PID" ] || { echo "NX300 preview: camera not running" >&2; exit 3; }
+[ -x "$SF" ] || { echo "NX300 preview: sf-loader missing" >&2; exit 3; }
+[ -r "$BLOB" ] || { echo "NX300 preview: blob missing" >&2; exit 3; }
+
+apply_table() {
+    table=$1
+    look=$2
+    strength=$3
+    [ -r "$table" ] || return 4
+    "$SF" hot-apply --pid "$PID" --blob "$BLOB" --table "$table" \
+        --look "$look" --strength "$strength" --session 1 || return $?
+    printf 'smartfilter\n' > "$MARKER" || return 4
+    return 0
+}
+
+selection_look() {
+    # selection format: "<generation> <table path> <strength>"
+    path=$1
+    base=${path%/*}
+    echo "${base##*/}"
+}
+
+case "$OP" in
+    sync-ram)
+        look=$(cat "$LOOK" 2>/dev/null)
+        [ -n "$look" ] || look=nx300-hard-mono
+        apply_table "$TABLE" "$look" 100
+        ;;
+    sync)
+        if [ -r "$SEL" ]; then
+            read -r generation path strength < "$SEL" || exit 4
+            [ -r "$path" ] || exit 4
+            apply_table "$path" "$(selection_look "$path")" "${strength:-100}"
+        else
+            # 8781 POST /api/v1/looks/stock removes SEL and then calls this
+            # sync; disarm S2 as well so liveview does not keep the old table.
+            # (Same command as "stop"/"restore".)
+            "$SF" restore --pid "$PID" --blob "$BLOB" || exit $?
+            rm -f "$MARKER"
+        fi
+        exit 0
+        ;;
+    enable-s2|enable|enable-s2-stock|stock|apply)
+        if [ -r "$SEL" ]; then
+            read -r generation path strength < "$SEL" || exit 4
+            [ -r "$path" ] || exit 4
+            apply_table "$path" "$(selection_look "$path")" "${strength:-100}"
+        else
+            apply_table "$IDENT" nx300-identity 100
+        fi
+        ;;
+    stop|restore)
+        "$SF" restore --pid "$PID" --blob "$BLOB" || exit $?
+        rm -f "$MARKER"
+        exit 0
+        ;;
+    status)
+        "$SF" status --pid "$PID" --blob "$BLOB"
+        ;;
+    *)
+        echo "usage: smartfilter-preview.sh [sync-ram|sync|enable-s2|stop|restore|status]" >&2
+        exit 64
+        ;;
+esac
